@@ -4,7 +4,8 @@ namespace LidarSlamDemo;
 
 internal sealed class MapCanvas : Control
 {
-    private static readonly Color BackgroundColor = Color.FromArgb(95, 105, 110);
+    private static readonly Color BackgroundColor = Color.FromArgb(65, 75, 80);
+    private static readonly Color LaserHistoryColor = Color.FromArgb(115, 125, 130);
     private readonly Bitmap _laserHistory = new(SlamSimulator.GridWidth, SlamSimulator.GridHeight);
     private int _drawnLaserCells;
 
@@ -108,7 +109,7 @@ internal sealed class MapCanvas : Control
             var index = LaserCells[_drawnLaserCells++];
             var x = index % SlamSimulator.GridWidth;
             var y = index / SlamSimulator.GridWidth;
-            _laserHistory.SetPixel(x, SlamSimulator.GridHeight - 1 - y, Color.LightGray);
+            _laserHistory.SetPixel(x, SlamSimulator.GridHeight - 1 - y, LaserHistoryColor);
         }
 
         var cellSize = (float)SlamSimulator.GridResolution * scale;
@@ -174,7 +175,7 @@ internal sealed class MapCanvas : Control
     {
         using var background = new SolidBrush(Color.FromArgb(220, 25, 34, 44));
         using var mapBrush = new SolidBrush(Color.Black);
-        using var historyBrush = new SolidBrush(Color.LightGray);
+        using var historyBrush = new SolidBrush(LaserHistoryColor);
         using var scanBrush = new SolidBrush(Color.White);
         using var robotBrush = new SolidBrush(Color.FromArgb(98, 220, 140));
         using var textBrush = new SolidBrush(Color.FromArgb(218, 226, 234));

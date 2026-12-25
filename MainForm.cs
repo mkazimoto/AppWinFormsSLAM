@@ -12,10 +12,16 @@ internal sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _animationTimer = new() { Interval = 16 };
     private readonly Stopwatch _animationClock = new();
     private readonly Button _runButton = new();
+    private readonly Button _resetButton = new();
+    private readonly Button _usbButton = new();
     private readonly ComboBox _mapSelector = new();
+    private readonly ComboBox _portSelector = new();
+    private readonly ComboBox _baudSelector = new();
     private readonly Label _poseLabel = new();
     private readonly Label _scanLabel = new();
     private readonly Label _qualityLabel = new();
+    private readonly Label _inputStatusLabel = new();
+    private Esp32LidarSerialReceiver? _serialReceiver;
     private Pose2D _animationStart;
     private Pose2D _animationTarget;
     private bool _completionPending;
@@ -54,6 +60,7 @@ internal sealed class MainForm : Form
         _timer.Dispose();
         _animationTimer.Stop();
         _animationTimer.Dispose();
+        _serialReceiver?.Dispose();
         base.OnFormClosed(e);
     }
 
@@ -62,10 +69,10 @@ internal sealed class MainForm : Form
         var toolbar = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 58,
+            Height = 112,
             Padding = new Padding(12, 9, 12, 7),
             BackColor = Color.FromArgb(31, 41, 53),
-            WrapContents = false
+            WrapContents = true
         };
 
         _runButton.Text = "Iniciar";
@@ -77,17 +84,16 @@ internal sealed class MainForm : Form
         _runButton.FlatAppearance.BorderSize = 0;
         _runButton.Click += (_, _) => ToggleSimulation();
 
-        var resetButton = new Button
-        {
-            Text = "Reiniciar",
-            Width = 100,
-            Height = 34,
-            FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(52, 65, 80),
-            ForeColor = Color.White,
-            FlatAppearance = { BorderSize = 0 }
-        };
-        resetButton.Click += (_, _) => ResetSimulation();
+        _resetButton.Text = "Reiniciar";
+        _resetButton.Width = 100;
+        _resetButton.Height = 34;
+        _resetButton.FlatStyle = FlatStyle.Flat;
+        _resetButton.BackColor = Color.FromArgb(52, 65, 80);
+        _resetButton.ForeColor = Color.White;
+        _resetButton.FlatAppearance.BorderSize = 0;
+        _resetButton.Click += (_, _) => ResetSimulation();
+
+        var resetButton = _resetButton;
 
         var title = new Label
         {
@@ -122,12 +128,50 @@ internal sealed class MainForm : Form
         _mapSelector.SelectedIndex = 0;
         _mapSelector.SelectedIndexChanged += (_, _) => ChangeMap();
 
+        var portLabel = new Label
+        {
+            Text = "USB/COM:",
+            AutoSize = true,
+            Margin = new Padding(14, 10, 2, 0)
+        };
+        _portSelector.DropDownStyle = ComboBoxStyle.DropDownList;
+        _portSelector.Width = 90;
+        _portSelector.Margin = new Padding(0, 5, 0, 0);
+        _portSelector.DropDown += (_, _) => RefreshSerialPorts();
+        RefreshSerialPorts();
+
+        var baudLabel = new Label
+        {
+            Text = "Baud:",
+            AutoSize = true,
+            Margin = new Padding(8, 10, 2, 0)
+        };
+        _baudSelector.DropDownStyle = ComboBoxStyle.DropDownList;
+        _baudSelector.Width = 90;
+        _baudSelector.Items.AddRange(["115200", "230400", "460800", "921600"]);
+        _baudSelector.SelectedItem = "115200";
+        _baudSelector.Margin = new Padding(0, 5, 0, 0);
+
+        _usbButton.Text = "Conectar ESP32 via USB";
+        _usbButton.Width = 140;
+        _usbButton.Height = 34;
+        _usbButton.FlatStyle = FlatStyle.Flat;
+        _usbButton.BackColor = Color.FromArgb(52, 85, 119);
+        _usbButton.ForeColor = Color.White;
+        _usbButton.FlatAppearance.BorderSize = 0;
+        _usbButton.Click += (_, _) => ToggleUsbConnection();
+
         toolbar.Controls.Add(_runButton);
         toolbar.Controls.Add(resetButton);
         toolbar.Controls.Add(title);
         toolbar.Controls.Add(mapLabel);
         toolbar.Controls.Add(_mapSelector);
         toolbar.Controls.Add(sensorInfo);
+        toolbar.Controls.Add(portLabel);
+        toolbar.Controls.Add(_portSelector);
+        toolbar.Controls.Add(baudLabel);
+        toolbar.Controls.Add(_baudSelector);
+        toolbar.Controls.Add(_usbButton);
         return toolbar;
     }
 
@@ -137,21 +181,24 @@ internal sealed class MainForm : Form
         {
             Dock = DockStyle.Bottom,
             Height = 42,
-            ColumnCount = 3,
+            ColumnCount = 4,
             RowCount = 1,
             Padding = new Padding(14, 0, 10, 0),
             BackColor = Color.FromArgb(31, 41, 53)
         };
-        statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48));
-        statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
-        statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 27));
+        statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 35));
+        statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 22));
+        statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 23));
+        statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20));
 
         ConfigureStatusLabel(_poseLabel);
         ConfigureStatusLabel(_scanLabel);
         ConfigureStatusLabel(_qualityLabel);
+        ConfigureStatusLabel(_inputStatusLabel);
         statusBar.Controls.Add(_poseLabel, 0, 0);
         statusBar.Controls.Add(_scanLabel, 1, 0);
         statusBar.Controls.Add(_qualityLabel, 2, 0);
+        statusBar.Controls.Add(_inputStatusLabel, 3, 0);
         return statusBar;
     }
 
@@ -165,6 +212,11 @@ internal sealed class MainForm : Form
 
     private void ToggleSimulation()
     {
+        if (_serialReceiver is not null)
+        {
+            return;
+        }
+
         if (_animationTimer.Enabled)
         {
             _timer.Stop();
@@ -199,6 +251,11 @@ internal sealed class MainForm : Form
 
     private void ResetSimulation()
     {
+        if (_serialReceiver is not null)
+        {
+            return;
+        }
+
         StopSimulation();
         try
         {
@@ -222,7 +279,7 @@ internal sealed class MainForm : Form
 
     private void ChangeMap()
     {
-        if (_changingMapSelection || _mapSelector.SelectedItem is not MapOption option ||
+        if (_serialReceiver is not null || _changingMapSelection || _mapSelector.SelectedItem is not MapOption option ||
             option.Map == _simulator.CurrentMap)
         {
             return;
@@ -401,9 +458,153 @@ internal sealed class MainForm : Form
     {
         UpdatePoseLabel();
         _scanLabel.Text = $"Varreduras: {_simulator.ScanCount}   •   Mapa: {_simulator.MapPoints.Count:N0} pontos";
-        _qualityLabel.Text = double.IsNaN(_simulator.LastMatchError)
+        _qualityLabel.Text = _serialReceiver is not null
+            ? "Posição fixa; sem odometria"
+            : double.IsNaN(_simulator.LastMatchError)
             ? "Localizacao indisponivel: varredura vazia"
             : $"Erro de correspondencia: {_simulator.LastMatchError:F3} m²";
+    }
+
+    private void RefreshSerialPorts()
+    {
+        var selectedPort = _portSelector.SelectedItem as string;
+        var ports = System.IO.Ports.SerialPort.GetPortNames()
+            .OrderBy(port => port, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        _portSelector.Items.Clear();
+        _portSelector.Items.AddRange(ports);
+        if (selectedPort is not null && ports.Contains(selectedPort, StringComparer.OrdinalIgnoreCase))
+        {
+            _portSelector.SelectedItem = ports.First(port =>
+                string.Equals(port, selectedPort, StringComparison.OrdinalIgnoreCase));
+        }
+        else if (ports.Length > 0)
+        {
+            _portSelector.SelectedIndex = 0;
+        }
+    }
+
+    private void ToggleUsbConnection()
+    {
+        if (_serialReceiver is not null)
+        {
+            DisconnectUsb(resetSimulation: true);
+            return;
+        }
+
+        if (_portSelector.SelectedItem is not string port ||
+            !int.TryParse(_baudSelector.SelectedItem as string, out var baudRate))
+        {
+            MessageBox.Show(this, "Selecione uma porta USB/COM e uma velocidade serial.",
+                "Entrada LIDAR", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var receiver = new Esp32LidarSerialReceiver(port, baudRate);
+        receiver.ScanReceived += OnExternalScanReceived;
+        receiver.ProtocolError += OnSerialProtocolError;
+        receiver.ReadError += OnSerialReadError;
+        try
+        {
+            receiver.Start();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            receiver.Dispose();
+            MessageBox.Show(this, $"Não foi possível abrir {port}.\n\n{ex.Message}",
+                "Entrada LIDAR", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        StopSimulation();
+        _serialReceiver = receiver;
+        _simulator.BeginExternalMapping();
+        _runButton.Enabled = false;
+        _resetButton.Enabled = false;
+        _mapSelector.Enabled = false;
+        _portSelector.Enabled = false;
+        _baudSelector.Enabled = false;
+        _usbButton.Text = "Desconectar";
+        _usbButton.BackColor = Color.FromArgb(165, 111, 53);
+        _inputStatusLabel.Text = $"USB: {port} conectado; aguardando varredura";
+        RefreshView();
+    }
+
+    private void DisconnectUsb(bool resetSimulation)
+    {
+        var receiver = _serialReceiver;
+        _serialReceiver = null;
+        if (receiver is not null)
+        {
+            receiver.ScanReceived -= OnExternalScanReceived;
+            receiver.ProtocolError -= OnSerialProtocolError;
+            receiver.ReadError -= OnSerialReadError;
+            receiver.Dispose();
+        }
+
+        _runButton.Enabled = true;
+        _resetButton.Enabled = true;
+        _mapSelector.Enabled = true;
+        _portSelector.Enabled = true;
+        _baudSelector.Enabled = true;
+        _usbButton.Text = "Conectar ESP32 via USB";
+        _usbButton.BackColor = Color.FromArgb(52, 85, 119);
+        _inputStatusLabel.Text = "Fonte: simulador";
+        if (resetSimulation)
+        {
+            StopSimulation();
+            _simulator.LoadMap(_simulator.CurrentMap);
+            RefreshView();
+        }
+    }
+
+    private void OnExternalScanReceived(IReadOnlyList<PointF> scan)
+    {
+        if (IsDisposed || !IsHandleCreated)
+        {
+            return;
+        }
+
+        BeginInvoke((Action)(() =>
+        {
+            if (_serialReceiver is null || IsDisposed)
+            {
+                return;
+            }
+
+            _simulator.AddExternalScan(scan);
+            _inputStatusLabel.Text = $"USB: varredura recebida ({scan.Count} pontos)";
+            RefreshView();
+        }));
+    }
+
+    private void OnSerialProtocolError(string message)
+    {
+        if (!IsDisposed && IsHandleCreated)
+        {
+            BeginInvoke((Action)(() =>
+            {
+                if (_serialReceiver is not null && !IsDisposed)
+                {
+                    _inputStatusLabel.Text = $"Formato ESP32 inválido: {message}";
+                }
+            }));
+        }
+    }
+
+    private void OnSerialReadError(Exception exception)
+    {
+        if (!IsDisposed && IsHandleCreated)
+        {
+            BeginInvoke((Action)(() =>
+            {
+                if (_serialReceiver is not null && !IsDisposed)
+                {
+                    _inputStatusLabel.Text = $"Erro USB: {exception.Message}";
+                }
+            }));
+        }
     }
 
     private void UpdatePoseLabel()

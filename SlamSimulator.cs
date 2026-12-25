@@ -179,6 +179,32 @@ internal sealed class SlamSimulator
         ScanCount++;
     }
 
+    public void BeginExternalMapping()
+    {
+        _mapPoints.Clear();
+        _mappedCells.Clear();
+        _laserCells.Clear();
+        Array.Clear(_seenLaserCells);
+        Array.Fill(_mapDistances, MatchDistance * MatchDistance);
+        EstimatedPose = new Pose2D(0, 0, 0);
+        CurrentScan = Array.Empty<PointF>();
+        ScanCount = 0;
+        LastMatchError = double.NaN;
+        IsComplete = false;
+    }
+
+    public void AddExternalScan(IReadOnlyList<PointF> scan)
+    {
+        if (scan.Count == 0)
+        {
+            return;
+        }
+
+        CurrentScan = scan.ToArray();
+        AddScanToMap(CurrentScan, EstimatedPose);
+        ScanCount++;
+    }
+
     public void Step()
     {
         if (IsComplete)
