@@ -7,18 +7,16 @@ internal sealed class SlamSimulator
     private const int RayCount = 180;
     private const double MaxRange = 6.5;
     private const double MatchDistance = 0.55;
-    private const double GridResolution = 0.05;
-    private const double GridOriginX = -7;
-    private const double GridOriginY = -6;
-    private const int GridWidth = 281;
-    private const int GridHeight = 241;
+    internal const double GridResolution = 0.05;
+    internal const double GridOriginX = -7;
+    internal const double GridOriginY = -6;
+    internal const int GridWidth = 281;
+    internal const int GridHeight = 241;
     private const double StepDistance = 0.045;
     private const double TurnAngle = 0.09;
 
-    private static readonly PointF[] Route =
+    private static readonly PointF[] TwoRoomRoute =
     [
-        new(1.3f, 0),
-        new(1.3f, 3.35f),
         new(4.3f, 3.35f),
         new(4.3f, -3.35f),
         new(1.3f, -3.35f),
@@ -28,45 +26,154 @@ internal sealed class SlamSimulator
         new(-4.3f, 3.35f),
         new(-4.3f, -3.35f),
         new(-1.3f, -3.35f),
-        new(-1.3f, 0)
+        new(-1.3f, 0),
+        new(1.3f, 0),
+        new(1.3f, 3.35f)
+    ];
+
+    private static readonly PointF[] OpenRoomRoute =
+    [
+        new(4.3f, 3.35f),
+        new(-4.3f, 3.35f),
+        new(-4.3f, -3.35f),
+        new(4.3f, -3.35f),
+        new(4.3f, 1.3f),
+        new(0, 1.3f),
+        new(4.3f, 1.3f)
+    ];
+
+    private static readonly PointF[] IslandRoomRoute =
+    [
+        new(4.3f, 3.35f),
+        new(-4.3f, 3.35f),
+        new(-4.3f, -3.35f),
+        new(4.3f, -3.35f),
+        new(4.3f, -1.2f),
+        new(0, -1.2f),
+        new(4.3f, -1.2f)
     ];
 
     private readonly List<Segment> _segments = [];
     private readonly List<CircleObstacle> _circles = [];
     private readonly List<PointF> _mapPoints = [];
     private readonly HashSet<int> _mappedCells = [];
+    private readonly List<int> _laserCells = [];
+    private readonly bool[] _seenLaserCells = new bool[GridWidth * GridHeight];
     private readonly Random _random = new(41);
     private readonly double[] _mapDistances = new double[GridWidth * GridHeight];
 
     private Pose2D _truePose;
     private Pose2D _odometryPose;
     private Pose2D _previousOdometryPose;
+    private PointF[] _route = [];
     private int _nextWaypoint;
 
     public SlamSimulator()
     {
-        CreateScene();
-        Reset();
+        LoadMap(SimulatedMap.TwoRooms);
     }
 
     public Pose2D EstimatedPose { get; private set; }
     public IReadOnlyList<PointF> MapPoints => _mapPoints;
+    public IReadOnlyList<int> LaserCells => _laserCells;
     public IReadOnlyList<PointF> CurrentScan { get; private set; } = Array.Empty<PointF>();
     public int ScanCount { get; private set; }
     public double LastMatchError { get; private set; }
+    public bool IsComplete { get; private set; }
+    public SimulatedMap CurrentMap { get; private set; }
+
+    public void LoadMap(SimulatedMap map)
+    {
+        var route = map switch
+        {
+            SimulatedMap.TwoRooms => TwoRoomRoute,
+            SimulatedMap.OpenRoom => OpenRoomRoute,
+            SimulatedMap.IslandRoom => IslandRoomRoute,
+            _ => throw new ArgumentOutOfRangeException(nameof(map))
+        };
+
+        _segments.Clear();
+        _circles.Clear();
+        _route = route;
+        CurrentMap = map;
+        CreateScene(map);
+        Reset();
+    }
+
+    public SavedMap CreateSavedMap()
+    {
+        if (!IsComplete)
+        {
+            throw new InvalidOperationException("Somente mapas concluídos podem ser salvos.");
+        }
+
+        return new SavedMap
+        {
+            Version = MapStorage.CurrentVersion,
+            Environment = CurrentMap,
+            Pose = EstimatedPose,
+            WallCells = _mappedCells.ToArray(),
+            LaserCells = _laserCells.ToArray(),
+            Scan = CurrentScan.Select(point => new SavedPoint(point.X, point.Y)).ToArray(),
+            ScanCount = ScanCount,
+            MatchError = double.IsNaN(LastMatchError) ? null : LastMatchError
+        };
+    }
+
+    public void RestoreMap(SavedMap saved)
+    {
+        if (saved.Environment != CurrentMap)
+        {
+            throw new InvalidOperationException("O mapa salvo não corresponde ao ambiente selecionado.");
+        }
+
+        _mappedCells.Clear();
+        _mapPoints.Clear();
+        Array.Fill(_mapDistances, MatchDistance * MatchDistance);
+        foreach (var index in saved.WallCells)
+        {
+            var x = index % GridWidth;
+            var y = index / GridWidth;
+            var point = new PointF(
+                (float)(GridOriginX + x * GridResolution),
+                (float)(GridOriginY + y * GridResolution));
+            _mappedCells.Add(index);
+            _mapPoints.Add(point);
+            AddPointToDistanceField(point, x, y);
+        }
+
+        _laserCells.Clear();
+        Array.Clear(_seenLaserCells);
+        foreach (var index in saved.LaserCells)
+        {
+            _seenLaserCells[index] = true;
+            _laserCells.Add(index);
+        }
+
+        EstimatedPose = saved.Pose;
+        CurrentScan = saved.Scan.Select(point => new PointF(point.X, point.Y)).ToArray();
+        ScanCount = saved.ScanCount;
+        LastMatchError = saved.MatchError ?? double.NaN;
+        IsComplete = true;
+    }
 
     public void Reset()
     {
-        _truePose = new Pose2D(0, 0, 0);
+        var start = _route[0];
+        var next = _route[1];
+        _truePose = new Pose2D(start.X, start.Y, Math.Atan2(next.Y - start.Y, next.X - start.X));
         _odometryPose = _truePose;
         _previousOdometryPose = _odometryPose;
-        _nextWaypoint = 0;
+        _nextWaypoint = 1;
         EstimatedPose = _truePose;
         _mapPoints.Clear();
         _mappedCells.Clear();
+        _laserCells.Clear();
+        Array.Clear(_seenLaserCells);
         Array.Fill(_mapDistances, MatchDistance * MatchDistance);
         ScanCount = 0;
         LastMatchError = 0;
+        IsComplete = false;
         CurrentScan = GenerateScan(_truePose);
         AddScanToMap(CurrentScan, EstimatedPose);
         ScanCount++;
@@ -74,6 +181,11 @@ internal sealed class SlamSimulator
 
     public void Step()
     {
+        if (IsComplete)
+        {
+            throw new InvalidOperationException("Reinicie a simulação antes de iniciar outro mapeamento.");
+        }
+
         var oldTruePose = _truePose;
         MoveAlongRoute();
 
@@ -97,7 +209,7 @@ internal sealed class SlamSimulator
 
     private void MoveAlongRoute()
     {
-        var target = Route[_nextWaypoint];
+        var target = _route[_nextWaypoint];
         var dx = target.X - _truePose.X;
         var dy = target.Y - _truePose.Y;
         var distance = Math.Sqrt(dx * dx + dy * dy);
@@ -113,8 +225,14 @@ internal sealed class SlamSimulator
         if (distance <= StepDistance)
         {
             _truePose = new Pose2D(target.X, target.Y, heading);
+            if (_nextWaypoint == 0)
+            {
+                IsComplete = true;
+                return;
+            }
+
             _nextWaypoint++;
-            if (_nextWaypoint == Route.Length)
+            if (_nextWaypoint == _route.Length)
             {
                 _nextWaypoint = 0;
             }
@@ -288,12 +406,15 @@ internal sealed class SlamSimulator
     {
         var c = Math.Cos(pose.Theta);
         var s = Math.Sin(pose.Theta);
+        var originX = (int)Math.Round((pose.X - GridOriginX) / GridResolution);
+        var originY = (int)Math.Round((pose.Y - GridOriginY) / GridResolution);
         foreach (var point in scan)
         {
             var worldX = pose.X + c * point.X - s * point.Y;
             var worldY = pose.Y + s * point.X + c * point.Y;
             var x = (int)Math.Round((worldX - GridOriginX) / GridResolution);
             var y = (int)Math.Round((worldY - GridOriginY) / GridResolution);
+            AddLaserCells(originX, originY, x, y);
             if (x < 0 || x >= GridWidth || y < 0 || y >= GridHeight ||
                 !_mappedCells.Add(y * GridWidth + x))
             {
@@ -305,6 +426,41 @@ internal sealed class SlamSimulator
                 (float)(GridOriginY + y * GridResolution));
             _mapPoints.Add(mapPoint);
             AddPointToDistanceField(mapPoint, x, y);
+        }
+    }
+
+    private void AddLaserCells(int x, int y, int endX, int endY)
+    {
+        var dx = Math.Abs(endX - x);
+        var dy = -Math.Abs(endY - y);
+        var stepX = x < endX ? 1 : -1;
+        var stepY = y < endY ? 1 : -1;
+        var error = dx + dy;
+
+        while (x != endX || y != endY)
+        {
+            if (x >= 0 && x < GridWidth && y >= 0 && y < GridHeight)
+            {
+                var index = y * GridWidth + x;
+                if (!_seenLaserCells[index])
+                {
+                    _seenLaserCells[index] = true;
+                    _laserCells.Add(index);
+                }
+            }
+
+            var doubledError = 2 * error;
+            if (doubledError >= dy)
+            {
+                error += dy;
+                x += stepX;
+            }
+
+            if (doubledError <= dx)
+            {
+                error += dx;
+                y += stepY;
+            }
         }
     }
 
@@ -328,15 +484,32 @@ internal sealed class SlamSimulator
         }
     }
 
-    private void CreateScene()
+    private void CreateScene(SimulatedMap map)
     {
         AddRectangle(-5, -4, 5, 4);
-        AddSegment(0, -4, 0, -0.75);
-        AddSegment(0, 0.75, 0, 4);
-        AddRectangle(-3.4, 1.9, -2.4, 2.2);
-        AddRectangle(2.6, -1.3, 2.95, 0.4);
-        AddRectangle(-3.2, -1.4, -2.1, -0.5);
-        _circles.Add(new CircleObstacle(2.3, -2.3, 0.48));
+        switch (map)
+        {
+            case SimulatedMap.TwoRooms:
+                AddSegment(0, -4, 0, -0.75);
+                AddSegment(0, 0.75, 0, 4);
+                AddRectangle(-3.4, 1.9, -2.4, 2.2);
+                AddRectangle(2.6, -1.3, 2.95, 0.4);
+                AddRectangle(-3.2, -1.4, -2.1, -0.5);
+                _circles.Add(new CircleObstacle(2.3, -2.3, 0.48));
+                break;
+            case SimulatedMap.OpenRoom:
+                AddRectangle(2.6, -1.3, 2.95, 0.4);
+                AddRectangle(-3.2, -1.4, -2.1, -0.5);
+                _circles.Add(new CircleObstacle(0.2, -2.3, 0.48));
+                break;
+            case SimulatedMap.IslandRoom:
+                AddRectangle(-1.3, 1.0, 1.3, 2.4);
+                _circles.Add(new CircleObstacle(-2.6, 0, 0.48));
+                _circles.Add(new CircleObstacle(2.6, 0, 0.48));
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(map));
+        }
     }
 
     private void AddRectangle(double left, double top, double right, double bottom)
@@ -377,3 +550,10 @@ internal sealed class SlamSimulator
 }
 
 internal readonly record struct Pose2D(double X, double Y, double Theta);
+
+internal enum SimulatedMap
+{
+    TwoRooms,
+    OpenRoom,
+    IslandRoom
+}

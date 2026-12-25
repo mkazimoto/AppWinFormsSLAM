@@ -1,17 +1,34 @@
+using System.Diagnostics;
+using System.Text.Json;
+
 namespace LidarSlamDemo;
 
 internal sealed class MainForm : Form
 {
     private readonly SlamSimulator _simulator = new();
+    private readonly MapStorage _storage;
     private readonly MapCanvas _mapCanvas = new();
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 120 };
+    private readonly System.Windows.Forms.Timer _animationTimer = new() { Interval = 16 };
+    private readonly Stopwatch _animationClock = new();
     private readonly Button _runButton = new();
+    private readonly ComboBox _mapSelector = new();
     private readonly Label _poseLabel = new();
     private readonly Label _scanLabel = new();
     private readonly Label _qualityLabel = new();
+    private Pose2D _animationStart;
+    private Pose2D _animationTarget;
+    private bool _completionPending;
+    private bool _changingMapSelection;
 
     public MainForm()
+        : this(new MapStorage())
     {
+    }
+
+    internal MainForm(MapStorage storage)
+    {
+        _storage = storage;
         Text = "LDS-01RR | Mapeamento SLAM 2D";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(900, 620);
@@ -26,16 +43,17 @@ internal sealed class MainForm : Form
         Controls.Add(toolbar);
 
         _timer.Tick += (_, _) => AdvanceSimulation();
-        _mapCanvas.MapPoints = _simulator.MapPoints;
-        _mapCanvas.CurrentScan = _simulator.CurrentScan;
-        _mapCanvas.RobotPose = _simulator.EstimatedPose;
-        UpdateStatus();
+        _animationTimer.Tick += (_, _) => UpdateAnimation();
+        RefreshView();
+        Shown += (_, _) => LoadInitialMap();
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         _timer.Stop();
         _timer.Dispose();
+        _animationTimer.Stop();
+        _animationTimer.Dispose();
         base.OnFormClosed(e);
     }
 
@@ -81,15 +99,34 @@ internal sealed class MainForm : Form
         };
         var sensorInfo = new Label
         {
-            Text = "Mapa em construcao • varreduras LIDAR sinteticas",
+            Text = "LIDAR sintetico",
             AutoSize = true,
             ForeColor = Color.FromArgb(136, 153, 169),
-            Margin = new Padding(4, 10, 0, 0)
+            Margin = new Padding(12, 10, 0, 0)
         };
+
+        var mapLabel = new Label
+        {
+            Text = "Mapa:",
+            AutoSize = true,
+            Margin = new Padding(14, 10, 2, 0)
+        };
+        _mapSelector.DropDownStyle = ComboBoxStyle.DropDownList;
+        _mapSelector.Width = 175;
+        _mapSelector.Margin = new Padding(0, 5, 0, 0);
+        _mapSelector.Items.AddRange([
+            new MapOption("Dois cômodos", SimulatedMap.TwoRooms),
+            new MapOption("Sala aberta", SimulatedMap.OpenRoom),
+            new MapOption("Sala com ilha", SimulatedMap.IslandRoom)
+        ]);
+        _mapSelector.SelectedIndex = 0;
+        _mapSelector.SelectedIndexChanged += (_, _) => ChangeMap();
 
         toolbar.Controls.Add(_runButton);
         toolbar.Controls.Add(resetButton);
         toolbar.Controls.Add(title);
+        toolbar.Controls.Add(mapLabel);
+        toolbar.Controls.Add(_mapSelector);
         toolbar.Controls.Add(sensorInfo);
         return toolbar;
     }
@@ -128,15 +165,33 @@ internal sealed class MainForm : Form
 
     private void ToggleSimulation()
     {
-        if (_timer.Enabled)
+        if (_animationTimer.Enabled)
         {
             _timer.Stop();
+            _animationTimer.Stop();
+            UpdateAnimation();
+            if (!_runButton.Enabled)
+            {
+                return;
+            }
+
+            _animationClock.Stop();
             _runButton.Text = "Continuar";
             _runButton.BackColor = Color.FromArgb(54, 132, 102);
         }
         else
         {
-            _timer.Start();
+            if (_animationStart != _animationTarget && _animationClock.Elapsed.TotalMilliseconds < _timer.Interval)
+            {
+                _animationClock.Start();
+            }
+
+            if (!_completionPending)
+            {
+                _timer.Start();
+            }
+
+            _animationTimer.Start();
             _runButton.Text = "Pausar";
             _runButton.BackColor = Color.FromArgb(165, 111, 53);
         }
@@ -144,35 +199,221 @@ internal sealed class MainForm : Form
 
     private void ResetSimulation()
     {
-        _timer.Stop();
-        _runButton.Text = "Iniciar";
-        _runButton.BackColor = Color.FromArgb(54, 132, 102);
+        StopSimulation();
+        try
+        {
+            _storage.Delete(_simulator.CurrentMap);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            RefreshView();
+            if (_simulator.IsComplete)
+            {
+                SetCompletedState();
+            }
+
+            ShowStorageError("Não foi possível apagar o mapa salvo. O mapa atual foi mantido.", ex);
+            return;
+        }
+
         _simulator.Reset();
         RefreshView();
+    }
+
+    private void ChangeMap()
+    {
+        if (_changingMapSelection || _mapSelector.SelectedItem is not MapOption option ||
+            option.Map == _simulator.CurrentMap)
+        {
+            return;
+        }
+
+        SavedMap? saved;
+        try
+        {
+            saved = _storage.Load(option.Map);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            StopSimulation();
+            _changingMapSelection = true;
+            _mapSelector.SelectedItem = _mapSelector.Items.Cast<MapOption>()
+                .First(item => item.Map == _simulator.CurrentMap);
+            _changingMapSelection = false;
+            RefreshView();
+            if (_simulator.IsComplete)
+            {
+                SetCompletedState();
+            }
+
+            ShowStorageError("Não foi possível carregar o mapa salvo. O ambiente anterior foi mantido.", ex);
+            return;
+        }
+
+        StopSimulation();
+        _simulator.LoadMap(option.Map);
+        if (saved is not null)
+        {
+            _simulator.RestoreMap(saved);
+            SetCompletedState();
+        }
+
+        RefreshView();
+    }
+
+    private void LoadInitialMap()
+    {
+        SavedMap? saved;
+        try
+        {
+            saved = _storage.Load(_simulator.CurrentMap);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            ShowStorageError("Não foi possível carregar o mapa salvo.", ex);
+            return;
+        }
+
+        if (saved is not null)
+        {
+            _simulator.RestoreMap(saved);
+            SetCompletedState();
+            RefreshView();
+        }
+    }
+
+    private void StopSimulation()
+    {
+        _timer.Stop();
+        _animationTimer.Stop();
+        _animationClock.Reset();
+        _completionPending = false;
+        _runButton.Enabled = true;
+        _runButton.Text = "Iniciar";
+        _runButton.BackColor = Color.FromArgb(54, 132, 102);
     }
 
     private void AdvanceSimulation()
     {
         _simulator.Step();
-        RefreshView();
+        _animationStart = _mapCanvas.RobotPose;
+        _animationTarget = _simulator.EstimatedPose;
+        _animationClock.Reset();
+        if (_simulator.IsComplete)
+        {
+            _timer.Stop();
+            _completionPending = true;
+        }
+
+        RefreshView(animate: true);
+        if (_completionPending)
+        {
+            try
+            {
+                _storage.Save(_simulator.CreateSavedMap());
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                var animationWasRunning = _animationTimer.Enabled;
+                _animationTimer.Stop();
+                ShowStorageError("Mapeamento concluído, mas não foi possível salvar o mapa.", ex);
+                if (animationWasRunning)
+                {
+                    _animationTimer.Start();
+                }
+            }
+        }
+
+        _animationClock.Start();
     }
 
-    private void RefreshView()
+    private void RefreshView(bool animate = false)
     {
         _mapCanvas.MapPoints = _simulator.MapPoints;
+        _mapCanvas.LaserCells = _simulator.LaserCells;
         _mapCanvas.CurrentScan = _simulator.CurrentScan;
-        _mapCanvas.RobotPose = _simulator.EstimatedPose;
+        _mapCanvas.ScanPose = _simulator.EstimatedPose;
+        if (!animate)
+        {
+            _mapCanvas.ResetLaserHistory();
+            _animationStart = _simulator.EstimatedPose;
+            _animationTarget = _simulator.EstimatedPose;
+            _mapCanvas.RobotPose = _simulator.EstimatedPose;
+        }
+
         _mapCanvas.Invalidate();
         UpdateStatus();
     }
 
+    private void UpdateAnimation()
+    {
+        if (!_animationClock.IsRunning)
+        {
+            return;
+        }
+
+        var progress = Math.Min(1, _animationClock.Elapsed.TotalMilliseconds / _timer.Interval);
+        _mapCanvas.RobotPose = InterpolatePose(_animationStart, _animationTarget, progress);
+        if (progress >= 1)
+        {
+            _animationClock.Stop();
+        }
+
+        _mapCanvas.Invalidate();
+        UpdatePoseLabel();
+        if (progress >= 1 && _completionPending)
+        {
+            _animationTimer.Stop();
+            _completionPending = false;
+            SetCompletedState();
+            MessageBox.Show(this, "Mapeamento concluído.", "SLAM", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+    }
+
+    private void SetCompletedState()
+    {
+        _runButton.Enabled = false;
+        _runButton.Text = "Concluído";
+    }
+
+    private void ShowStorageError(string message, Exception ex) =>
+        MessageBox.Show(this, $"{message}\n\n{ex.Message}", "SLAM", MessageBoxButtons.OK, MessageBoxIcon.Error);
+
+    internal static Pose2D InterpolatePose(Pose2D start, Pose2D target, double progress)
+    {
+        progress = Math.Clamp(progress, 0, 1);
+        if (progress == 1)
+        {
+            return target;
+        }
+
+        var angleDifference = Math.Atan2(
+            Math.Sin(target.Theta - start.Theta),
+            Math.Cos(target.Theta - start.Theta));
+        var angle = start.Theta + angleDifference * progress;
+        return new Pose2D(
+            start.X + (target.X - start.X) * progress,
+            start.Y + (target.Y - start.Y) * progress,
+            Math.Atan2(Math.Sin(angle), Math.Cos(angle)));
+    }
+
     private void UpdateStatus()
     {
-        var pose = _simulator.EstimatedPose;
-        _poseLabel.Text = $"Pose estimada: X {pose.X,5:F2} m   Y {pose.Y,5:F2} m   θ {pose.Theta * 180 / Math.PI,5:F1}°";
+        UpdatePoseLabel();
         _scanLabel.Text = $"Varreduras: {_simulator.ScanCount}   •   Mapa: {_simulator.MapPoints.Count:N0} pontos";
         _qualityLabel.Text = double.IsNaN(_simulator.LastMatchError)
             ? "Localizacao indisponivel: varredura vazia"
             : $"Erro de correspondencia: {_simulator.LastMatchError:F3} m²";
+    }
+
+    private void UpdatePoseLabel()
+    {
+        var pose = _mapCanvas.RobotPose;
+        _poseLabel.Text = $"Pose estimada: X {pose.X,5:F2} m   Y {pose.Y,5:F2} m   θ {pose.Theta * 180 / Math.PI,5:F1}°";
+    }
+
+    private sealed record MapOption(string Name, SimulatedMap Map)
+    {
+        public override string ToString() => Name;
     }
 }
