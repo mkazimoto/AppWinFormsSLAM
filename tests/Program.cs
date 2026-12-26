@@ -81,4 +81,42 @@ foreach (var map in Enum.GetValues<SimulatedMap>())
     }
 }
 
-Console.WriteLine("Wall alignment checks passed.");
+var usbScan = new Esp32Scan();
+for (var angle = 359.5; angle >= 0; angle -= 0.5)
+{
+    usbScan.Add(angle, 1000);
+}
+
+var beams = usbScan.Take();
+if (beams.Length != 180)
+{
+    throw new Exception($"A complete USB scan must contain 180 beams, not {beams.Length}.");
+}
+
+for (var i = 0; i < beams.Length; i++)
+{
+    var actualAngle = Math.Atan2(beams[i].Y, beams[i].X) * 180 / Math.PI;
+    if (actualAngle < 0)
+    {
+        actualAngle += 360;
+    }
+
+    if (Math.Abs(actualAngle - (i * 2 + 1)) > 0.001)
+    {
+        throw new Exception($"USB beam {i} has angle {actualAngle}, not {i * 2 + 1}.");
+    }
+}
+
+usbScan.Add(0.1, 2000);
+usbScan.Add(1, 1700);
+usbScan.Add(1.9, 3000);
+usbScan.Add(359.9, 1000);
+beams = usbScan.Take();
+if (beams.Length != 2 || Math.Abs(beams[0].X - 1.7 * Math.Cos(Math.PI / 180)) > 0.0001 ||
+    Math.Abs(beams[0].Y - 1.7 * Math.Sin(Math.PI / 180)) > 0.0001 || beams[1].Y >= 0 ||
+    usbScan.Take().Length != 0)
+{
+    throw new Exception("USB scans must select the closest reading per sector and clear between scans.");
+}
+
+Console.WriteLine("Wall alignment and USB scan checks passed.");

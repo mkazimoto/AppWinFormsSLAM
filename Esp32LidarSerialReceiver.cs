@@ -10,7 +10,7 @@ internal sealed class Esp32LidarSerialReceiver : IDisposable
     private const int MaxLineLength = 256;
     private readonly SerialPort _port;
     private readonly StringBuilder _buffer = new();
-    private readonly List<PointF> _scan = [];
+    private readonly Esp32Scan _scan = new();
     private readonly object _sync = new();
     private double? _previousAngle;
     private bool _readErrorReported;
@@ -114,12 +114,11 @@ internal sealed class Esp32LidarSerialReceiver : IDisposable
         if (_previousAngle is double previousAngle &&
             ((previousAngle > 270 && angle < 90) || (previousAngle < 90 && angle > 270)))
         {
-            if (_scan.Count > 0)
+            var scan = _scan.Take();
+            if (scan.Length > 0)
             {
-                ScanReceived?.Invoke(_scan.ToArray());
+                ScanReceived?.Invoke(scan);
             }
-
-            _scan.Clear();
         }
 
         _previousAngle = angle;
@@ -128,10 +127,6 @@ internal sealed class Esp32LidarSerialReceiver : IDisposable
             return;
         }
 
-        var distanceMeters = distanceMillimeters / 1000;
-        var radians = angle * Math.PI / 180;
-        _scan.Add(new PointF(
-            (float)(distanceMeters * Math.Cos(radians)),
-            (float)(distanceMeters * Math.Sin(radians))));
+        _scan.Add(angle, distanceMillimeters);
     }
 }

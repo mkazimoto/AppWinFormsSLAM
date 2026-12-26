@@ -9,5 +9,6 @@
     <Compile Include="..\WallAlignment.cs" Link="WallAlignment.cs" />
     <Compile Include="..\SlamSimulator.cs" Link="SlamSimulator.cs" />
     <Compile Include="..\MapStorage.cs" Link="MapStorage.cs" />
+    <Compile Include="..\Esp32Scan.cs" Link="Esp32Scan.cs" />
   </ItemGroup>
 </Project>
