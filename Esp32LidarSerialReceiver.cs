@@ -100,14 +100,14 @@ internal sealed class Esp32LidarSerialReceiver : IDisposable
             return;
         }
 
-        var fields = line.Split(',');
+        var fields = line.Split([',', ':']);
         if (fields.Length != 2 ||
             !double.TryParse(fields[0].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var angle) ||
             !double.TryParse(fields[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var distanceMillimeters) ||
             !double.IsFinite(angle) || !double.IsFinite(distanceMillimeters) ||
             angle < 0 || angle >= 360)
         {
-            ProtocolError?.Invoke($"'{line}' (esperado ângulo_graus,distância_mm)");
+            ProtocolError?.Invoke($"'{line}' (esperado ângulo_graus,distância_mm ou ângulo_graus:distância_mm)");
             return;
         }
 

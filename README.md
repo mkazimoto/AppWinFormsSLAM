@@ -27,7 +27,7 @@ O comando restaura as dependências necessárias, compila e abre a aplicação.
 - **Mapa**: seleciona um dos ambientes de exemplo. Ao trocar de ambiente, a simulação para e o mapa concluído salvo desse ambiente é restaurado, se existir. Um mapeamento incompleto é descartado.
 - **USB/COM, Baud e Conectar USB**: seleciona a porta serial do ESP32 e a velocidade de comunicação. Ao conectar, a leitura do simulador é interrompida e cada varredura recebida é adicionada ao mapa. Desconectar retorna ao simulador e reinicia o mapa de demonstração.
 
-Para receber os dados do LDS-01RR, conecte o ESP32 ao computador por USB e configure o firmware para enviar uma amostra por linha no formato CSV `angulo_graus,distancia_mm`, terminada em `\n`. Exemplo: `0,850` representa um retorno a 850 mm no ângulo 0°. O ângulo deve estar entre 0° e 360°, medido no sentido anti-horário a partir da frente do sensor; a passagem entre os extremos do ângulo fecha uma varredura. Configure a mesma velocidade serial no firmware e no aplicativo (o padrão é 115200 baud). O firmware do ESP32 deve decodificar o sinal do LDS-01RR; o aplicativo recebe o CSV serial, não o protocolo elétrico/binário nativo do sensor.
+Para receber os dados do LDS-01RR, conecte o ESP32 ao computador por USB e configure o firmware para enviar uma amostra por linha no formato `angulo_graus,distancia_mm` ou `angulo_graus:distancia_mm`, terminada em `\n`. Exemplo: `0,850` ou `0:850` representa um retorno a 850 mm no ângulo 0°. O ângulo deve estar entre 0° e 360°, medido no sentido anti-horário a partir da frente do sensor; a passagem entre os extremos do ângulo fecha uma varredura. Configure a mesma velocidade serial no firmware e no aplicativo (o padrão é 115200 baud). O firmware do ESP32 deve decodificar o sinal do LDS-01RR; o aplicativo recebe leituras seriais, não o protocolo elétrico/binário nativo do sensor.
 
 O modo USB mapeia as varreduras na origem (0, 0) e não estima movimento: o ESP32 envia apenas leituras do LIDAR, sem odometria ou pose. Para mapas de um robô em movimento, seria necessário também transmitir e integrar os dados de pose/odometria. Os dados USB não são salvos como mapas concluídos.
 
@@ -42,6 +42,8 @@ Na visualização:
 - **Branco**: feixes da varredura LIDAR atual.
 - **Verde**: posição estimada do robô, com contorno preto.
 - **Vermelho**: seta indicando a orientação do robô.
+
+Quando um feixe atravessa uma célula de obstáculo mapeada e retorna mais adiante, a célula antiga é removida como obstáculo temporário. Pontos atingidos por algum feixe da varredura atual são preservados.
 
 A barra inferior mostra a pose estimada (X e Y em metros e orientação em graus), o número de varreduras, o tamanho do mapa em pontos e o erro de correspondência em metros quadrados.
 
