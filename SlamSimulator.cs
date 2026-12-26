@@ -83,6 +83,7 @@ internal sealed class SlamSimulator
     public double LastMatchError { get; private set; }
     public bool IsComplete { get; private set; }
     public SimulatedMap CurrentMap { get; private set; }
+    public bool IsAwaitingInitialAlignment { get; private set; }
 
     public void LoadMap(SimulatedMap map)
     {
@@ -178,6 +179,7 @@ internal sealed class SlamSimulator
         ScanCount = 0;
         LastMatchError = 0;
         IsComplete = false;
+        IsAwaitingInitialAlignment = false;
         CurrentScan = GenerateScan(_truePose);
         AddScanToMap(CurrentScan, EstimatedPose);
         ScanCount++;
@@ -196,6 +198,7 @@ internal sealed class SlamSimulator
         ScanCount = 0;
         LastMatchError = double.NaN;
         IsComplete = false;
+        IsAwaitingInitialAlignment = true;
     }
 
     public void AddExternalScan(IReadOnlyList<PointF> scan)
@@ -205,82 +208,26 @@ internal sealed class SlamSimulator
             return;
         }
 
-        if (ScanCount == 0)
+        CurrentScan = scan.Select(point => new PointF(point.X, -point.Y)).ToArray();
+        if (IsAwaitingInitialAlignment)
         {
-            EstimatedPose = new Pose2D(0, 0, -EstimateOrthogonalWallAngle(scan));
+            if (!InitialWallAlignment.TryFindRotation(scan, out var rotation))
+            {
+                return;
+            }
+
+            EstimatedPose = new Pose2D(0, 0, WrapAngle(Math.PI / 2 - rotation));
+            IsAwaitingInitialAlignment = false;
         }
         else
         {
-            var match = MatchScan(scan, EstimatedPose, Math.PI, 0.025);
+            var match = MatchScan(CurrentScan, EstimatedPose, Math.PI, 0.025);
             EstimatedPose = match.Pose;
             LastMatchError = match.Error;
         }
 
-        CurrentScan = scan.ToArray();
         AddScanToMap(CurrentScan, EstimatedPose);
         ScanCount++;
-    }
-
-    private static double EstimateOrthogonalWallAngle(IReadOnlyList<PointF> scan)
-    {
-        const int binCount = 90;
-        const double halfTurn = Math.PI / 2;
-        const double minSegmentLength = 0.01;
-        const double maxSegmentLength = 0.45;
-        const int smoothingRadius = 3;
-        var orientationBins = new int[binCount];
-        var segmentCount = 0;
-
-        for (var i = 1; i < scan.Count; i++)
-        {
-            var dx = scan[i].X - scan[i - 1].X;
-            var dy = scan[i].Y - scan[i - 1].Y;
-            var length = Math.Sqrt(dx * dx + dy * dy);
-            if (length < minSegmentLength || length > maxSegmentLength)
-            {
-                continue;
-            }
-
-            var angle = Math.Atan2(dy, dx) % halfTurn;
-            if (angle < 0)
-            {
-                angle += halfTurn;
-            }
-
-            var bin = (int)Math.Round(angle / halfTurn * binCount) % binCount;
-            orientationBins[bin]++;
-            segmentCount++;
-        }
-
-        if (segmentCount < 8)
-        {
-            return 0;
-        }
-
-        var bestBin = 0;
-        var bestCount = 0;
-        for (var bin = 0; bin < binCount; bin++)
-        {
-            var count = 0;
-            for (var offset = -smoothingRadius; offset <= smoothingRadius; offset++)
-            {
-                count += orientationBins[(bin + offset + binCount) % binCount];
-            }
-
-            if (count > bestCount)
-            {
-                bestBin = bin;
-                bestCount = count;
-            }
-        }
-
-        if (bestCount < segmentCount * 0.25)
-        {
-            return 0;
-        }
-
-        var angleEstimate = bestBin * halfTurn / binCount;
-        return angleEstimate > Math.PI / 4 ? angleEstimate - halfTurn : angleEstimate;
     }
 
     public void Step()

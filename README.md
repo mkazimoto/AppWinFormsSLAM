@@ -29,9 +29,7 @@ O comando restaura as dependências necessárias, compila e abre a aplicação.
 
 Para receber os dados do LDS-01RR, conecte o ESP32 ao computador por USB e configure o firmware para enviar uma amostra por linha no formato CSV `angulo_graus,distancia_mm`, terminada em `\n`. Exemplo: `0,850` representa um retorno a 850 mm no ângulo 0°. O ângulo deve estar entre 0° e 360°, medido no sentido anti-horário a partir da frente do sensor; a passagem entre os extremos do ângulo fecha uma varredura. Configure a mesma velocidade serial no firmware e no aplicativo (o padrão é 115200 baud). O firmware do ESP32 deve decodificar o sinal do LDS-01RR; o aplicativo recebe o CSV serial, não o protocolo elétrico/binário nativo do sensor.
 
-Cada varredura USB utiliza até 180 feixes, selecionando no máximo uma leitura em cada setor de 2° e mantendo o ângulo medido. Setores sem leitura válida permanecem vazios.
-
-O modo USB mapeia as varreduras na origem (0, 0) e não estima movimento: o ESP32 envia apenas leituras do LIDAR, sem odometria ou pose. Para mapas de um robô em movimento, seria necessário também transmitir e integrar os dados de pose/odometria. Os dados USB não são salvos como mapas concluídos.
+No modo USB, o mapeamento aguarda uma varredura que contenha duas paredes perpendiculares próximas. Esse canto define os eixos horizontal e vertical do mapa e a orientação inicial do robô na origem (0, 0). O referencial é girado 90° no sentido horário e depois invertido verticalmente, incluindo os feixes e a orientação do robô. As varreduras anteriores não são adicionadas ao mapa. A orientação é determinada apenas até uma ambiguidade de 90°; não há informação de norte absoluto. O ESP32 envia somente leituras do LIDAR, sem odometria ou pose, portanto a posição de um robô em movimento não é confiável. Os dados USB não são salvos como mapas concluídos.
 
 Estão disponíveis três ambientes: dois cômodos ligados por uma passagem, uma sala aberta e uma sala com uma ilha central. O robô começa no canto superior direito e segue uma rota predefinida para o ambiente escolhido enquanto novas leituras são adicionadas ao mapa. A seleção usa exemplos internos; não há importação de arquivos de mapa.
 
@@ -53,8 +51,6 @@ O simulador gera até 180 retornos por varredura, adiciona ruído às leituras e
 
 A posição e a orientação exibidas são interpoladas entre as estimativas para suavizar a animação, sem alterar a frequência das varreduras.
 
-Ao identificar duas paredes perpendiculares, a visualização é alinhada aos eixos horizontal e vertical. A orientação é fixada até reiniciar ou trocar o mapa; as coordenadas internas do SLAM e os mapas salvos não são alterados. As posições e a orientação mostradas na interface acompanham a rotação visual.
-
 O aplicativo pode receber varreduras de um ESP32 via USB serial, mas não implementa a decodificação direta do LDS-01RR nem estima pose no modo USB. No modo de demonstração, a rota é predefinida e não representa navegação autônoma; os resultados e a precisão não são adequados para controle de um robô real.
 
 ## Arquivos principais
@@ -62,7 +58,6 @@ O aplicativo pode receber varreduras de um ESP32 via USB serial, mas não implem
 - [Program.cs](Program.cs): inicialização da aplicação.
 - [MainForm.cs](MainForm.cs): interface, controles e atualização da simulação.
 - [Esp32LidarSerialReceiver.cs](Esp32LidarSerialReceiver.cs): leitura serial USB e montagem de varreduras CSV do ESP32.
-- [Esp32Scan.cs](Esp32Scan.cs): seleção de até 180 feixes por varredura USB.
 - [MapCanvas.cs](MapCanvas.cs): desenho do mapa, dos feixes e do robô.
 - [SlamSimulator.cs](SlamSimulator.cs): ambiente, movimento, leituras sintéticas e estimativa de pose.
 - [MapStorage.cs](MapStorage.cs): persistência e validação dos mapas concluídos.

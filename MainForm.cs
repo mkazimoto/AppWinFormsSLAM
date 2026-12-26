@@ -311,7 +311,6 @@ internal sealed class MainForm : Form
         }
 
         _simulator.Reset();
-        _mapCanvas.ResetAlignment();
         RefreshView();
     }
 
@@ -353,7 +352,6 @@ internal sealed class MainForm : Form
             SetCompletedState();
         }
 
-        _mapCanvas.ResetAlignment();
         RefreshView();
     }
 
@@ -374,7 +372,6 @@ internal sealed class MainForm : Form
         {
             _simulator.RestoreMap(saved);
             SetCompletedState();
-            _mapCanvas.ResetAlignment();
             RefreshView();
         }
     }
@@ -430,10 +427,6 @@ internal sealed class MainForm : Form
         _mapCanvas.LaserCells = _simulator.LaserCells;
         _mapCanvas.CurrentScan = _simulator.CurrentScan;
         _mapCanvas.ScanPose = _simulator.EstimatedPose;
-        if (!animate || _simulator.ScanCount % 5 == 0)
-        {
-            _mapCanvas.TryAlignMap();
-        }
         if (!animate)
         {
             _mapCanvas.ResetLaserHistory();
@@ -503,7 +496,9 @@ internal sealed class MainForm : Form
         UpdatePoseLabel();
         _scanLabel.Text = $"Varreduras: {_simulator.ScanCount}   •   Mapa: {_simulator.MapPoints.Count:N0} pontos";
         _qualityLabel.Text = _serialReceiver is not null
-            ? "Posição fixa; sem odometria"
+            ? _simulator.IsAwaitingInitialAlignment
+                ? "Aguardando canto de 90°"
+                : "Sem odometria"
             : double.IsNaN(_simulator.LastMatchError)
             ? "Localizacao indisponivel: varredura vazia"
             : $"Erro de correspondencia: {_simulator.LastMatchError:F3} m²";
@@ -564,7 +559,6 @@ internal sealed class MainForm : Form
         StopSimulation();
         _serialReceiver = receiver;
         _simulator.BeginExternalMapping();
-        _mapCanvas.ResetAlignment();
         _runButton.Enabled = false;
         _resetButton.Enabled = false;
         _mapSelector.Enabled = false;
@@ -600,7 +594,6 @@ internal sealed class MainForm : Form
         {
             StopSimulation();
             _simulator.LoadMap(_simulator.CurrentMap);
-            _mapCanvas.ResetAlignment();
             RefreshView();
         }
     }
@@ -620,7 +613,9 @@ internal sealed class MainForm : Form
             }
 
             _simulator.AddExternalScan(scan);
-            _inputStatusLabel.Text = $"USB: varredura recebida ({scan.Count} pontos)";
+            _inputStatusLabel.Text = _simulator.IsAwaitingInitialAlignment
+                ? $"USB: aguardando canto de 90° ({scan.Count} pontos)"
+                : $"USB: varredura recebida ({scan.Count} pontos)";
             RefreshView();
         }));
     }
@@ -655,7 +650,13 @@ internal sealed class MainForm : Form
 
     private void UpdatePoseLabel()
     {
-        var pose = _mapCanvas.DisplayPose(_mapCanvas.RobotPose);
+        if (_serialReceiver is not null && _simulator.IsAwaitingInitialAlignment)
+        {
+            _poseLabel.Text = "Pose inicial: aguardando canto de 90°";
+            return;
+        }
+
+        var pose = _mapCanvas.RobotPose;
         _poseLabel.Text = $"Pose estimada: X {pose.X,5:F2} m   Y {pose.Y,5:F2} m   θ {pose.Theta * 180 / Math.PI,5:F1}°";
     }
 
