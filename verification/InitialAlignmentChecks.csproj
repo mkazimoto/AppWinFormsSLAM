@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\InitialWallAlignment.cs" Link="InitialWallAlignment.cs" />
+    <Compile Include="..\ScanLocalizer.cs" Link="ScanLocalizer.cs" />
     <Compile Include="..\SlamSimulator.cs" Link="SlamSimulator.cs" />
     <Compile Include="..\MapStorage.cs" Link="MapStorage.cs" />
   </ItemGroup>

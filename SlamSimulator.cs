@@ -8,6 +8,7 @@ internal sealed class SlamSimulator
     private const double MaxRange = 6.5;
     private const double MatchDistance = 0.55;
     private const int ClearPassesToRemove = 3;
+    private const double WallMergeDistance = 0.05;
     internal const double GridResolution = 0.025;
     internal const double GridOriginX = -7;
     internal const double GridOriginY = -6;
@@ -84,6 +85,7 @@ internal sealed class SlamSimulator
     public bool IsComplete { get; private set; }
     public SimulatedMap CurrentMap { get; private set; }
     public bool IsAwaitingInitialAlignment { get; private set; }
+    public bool IsLocalizationLost { get; private set; }
 
     public void LoadMap(SimulatedMap map)
     {
@@ -180,6 +182,7 @@ internal sealed class SlamSimulator
         LastMatchError = 0;
         IsComplete = false;
         IsAwaitingInitialAlignment = false;
+        IsLocalizationLost = false;
         CurrentScan = GenerateScan(_truePose);
         AddScanToMap(CurrentScan, EstimatedPose);
         ScanCount++;
@@ -199,34 +202,55 @@ internal sealed class SlamSimulator
         LastMatchError = double.NaN;
         IsComplete = false;
         IsAwaitingInitialAlignment = true;
+        IsLocalizationLost = false;
     }
 
     public void AddExternalScan(IReadOnlyList<PointF> scan)
     {
-        if (scan.Count == 0)
+        if (scan.Count > 0)
         {
-            return;
+            ApplyScan(LocateScan(scan));
         }
+    }
 
-        CurrentScan = scan.Select(point => new PointF(point.X, -point.Y)).ToArray();
+    // Only reads the map, so the expensive search can run off the UI thread.
+    public ScanFix LocateScan(IReadOnlyList<PointF> scan)
+    {
+        var points = scan.Select(point => new PointF(point.X, -point.Y)).ToArray();
         if (IsAwaitingInitialAlignment)
         {
-            if (!InitialWallAlignment.TryFindRotation(scan, out var rotation))
+            var aligned = InitialWallAlignment.TryFindRotation(scan, out var rotation);
+            return new ScanFix(points, aligned, new Pose2D(0, 0, WrapAngle(Math.PI / 2 - rotation)), double.NaN);
+        }
+
+        var located = ScanLocalizer.TryLocate(points, EstimatedPose, _mapDistances, out var pose, out var error);
+        return new ScanFix(points, located, pose, error);
+    }
+
+    public void ApplyScan(ScanFix fix)
+    {
+        CurrentScan = fix.Scan;
+        if (IsAwaitingInitialAlignment)
+        {
+            if (!fix.Found)
             {
                 return;
             }
 
-            EstimatedPose = new Pose2D(0, 0, WrapAngle(Math.PI / 2 - rotation));
             IsAwaitingInitialAlignment = false;
         }
         else
         {
-            var match = MatchExternalScan(CurrentScan);
-            EstimatedPose = match.Pose;
-            LastMatchError = match.Error;
+            IsLocalizationLost = !fix.Found;
+            LastMatchError = fix.Error;
+            if (!fix.Found)
+            {
+                return;
+            }
         }
 
-        AddScanToMap(CurrentScan, EstimatedPose);
+        EstimatedPose = fix.Pose;
+        AddScanToMap(CurrentScan, EstimatedPose, preserveWalls: true);
         ScanCount++;
     }
 
@@ -320,39 +344,7 @@ internal sealed class SlamSimulator
             WrapAngle(pose.Theta + relative.Theta));
     }
 
-    private (Pose2D Pose, double Error) MatchExternalScan(IReadOnlyList<PointF> scan)
-    {
-        if (!InitialWallAlignment.TryFindRotation(scan, out var rotation))
-        {
-            return MatchScan(scan, EstimatedPose, Math.PI, 0.025);
-        }
-
-        var bestPose = EstimatedPose;
-        var bestError = double.PositiveInfinity;
-        var bestAngleDifference = double.PositiveInfinity;
-        for (var quadrant = 0; quadrant < 4; quadrant++)
-        {
-            var angle = WrapAngle(rotation + quadrant * Math.PI / 2);
-            var prediction = EstimatedPose with { Theta = angle };
-            var match = MatchScan(scan, prediction, 0);
-            var angleDifference = Math.Abs(WrapAngle(angle - EstimatedPose.Theta));
-            if (match.Error < bestError - 1e-9 ||
-                (Math.Abs(match.Error - bestError) <= 1e-9 && angleDifference < bestAngleDifference))
-            {
-                bestPose = match.Pose;
-                bestError = match.Error;
-                bestAngleDifference = angleDifference;
-            }
-        }
-
-        return (bestPose, bestError);
-    }
-
-    private (Pose2D Pose, double Error) MatchScan(
-        IReadOnlyList<PointF> current,
-        Pose2D prediction,
-        double angleWindow = 0.05,
-        double angleStep = 0.025)
+    private (Pose2D Pose, double Error) MatchScan(IReadOnlyList<PointF> current, Pose2D prediction)
     {
         if (current.Count == 0)
         {
@@ -363,6 +355,8 @@ internal sealed class SlamSimulator
         var bestError = double.MaxValue;
         const double translationWindow = 0.12;
         const double translationStep = 0.04;
+        const double angleWindow = 0.05;
+        const double angleStep = 0.025;
         const int sampleStride = 3;
 
         for (var dxOffset = -translationWindow; dxOffset <= translationWindow + 1e-6; dxOffset += translationStep)
@@ -481,7 +475,7 @@ internal sealed class SlamSimulator
         return nearest;
     }
 
-    private void AddScanToMap(IEnumerable<PointF> scan, Pose2D pose)
+    private void AddScanToMap(IEnumerable<PointF> scan, Pose2D pose, bool preserveWalls = false)
     {
         var c = Math.Cos(pose.Theta);
         var s = Math.Sin(pose.Theta);
@@ -489,6 +483,7 @@ internal sealed class SlamSimulator
         var originY = (int)Math.Round((pose.Y - GridOriginY) / GridResolution);
         var observedFreeCells = new HashSet<int>();
         var observedHitCells = new HashSet<int>();
+        var newWalls = new List<(PointF Point, int X, int Y)>();
         foreach (var point in scan)
         {
             var worldX = pose.X + c * point.X - s * point.Y;
@@ -503,7 +498,9 @@ internal sealed class SlamSimulator
 
             var index = y * GridWidth + x;
             observedHitCells.Add(index);
-            if (!_mappedCells.Add(index))
+            // Sensor noise must not thicken walls that are already on a static map.
+            if (preserveWalls && _mapDistances[index] <= WallMergeDistance * WallMergeDistance + 1e-6 ||
+                !_mappedCells.Add(index))
             {
                 continue;
             }
@@ -512,7 +509,17 @@ internal sealed class SlamSimulator
                 (float)(GridOriginX + x * GridResolution),
                 (float)(GridOriginY + y * GridResolution));
             _mapPoints.Add(mapPoint);
-            AddPointToDistanceField(mapPoint, x, y);
+            newWalls.Add((mapPoint, x, y));
+        }
+
+        foreach (var wall in newWalls)
+        {
+            AddPointToDistanceField(wall.Point, wall.X, wall.Y);
+        }
+
+        if (preserveWalls)
+        {
+            return;
         }
 
         foreach (var index in observedHitCells)
@@ -709,6 +716,8 @@ internal sealed class SlamSimulator
 }
 
 internal readonly record struct Pose2D(double X, double Y, double Theta);
+
+internal readonly record struct ScanFix(PointF[] Scan, bool Found, Pose2D Pose, double Error);
 
 internal enum SimulatedMap
 {

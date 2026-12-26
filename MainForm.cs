@@ -22,6 +22,8 @@ internal sealed class MainForm : Form
     private readonly Label _qualityLabel = new();
     private readonly Label _inputStatusLabel = new();
     private Esp32LidarSerialReceiver? _serialReceiver;
+    private IReadOnlyList<PointF>? _latestScan;
+    private bool _processingScans;
     private Pose2D _animationStart;
     private Pose2D _animationTarget;
     private bool _completionPending;
@@ -421,15 +423,21 @@ internal sealed class MainForm : Form
         _animationClock.Start();
     }
 
-    private void RefreshView(bool animate = false)
+    private void RefreshView(bool animate = false, bool keepLaserHistory = false)
     {
         _mapCanvas.MapPoints = _simulator.MapPoints;
         _mapCanvas.LaserCells = _simulator.LaserCells;
-        _mapCanvas.CurrentScan = _simulator.CurrentScan;
+        // Beams from an unknown pose would be drawn rotated over the map.
+        _mapCanvas.CurrentScan = _simulator.IsLocalizationLost ? Array.Empty<PointF>() : _simulator.CurrentScan;
         _mapCanvas.ScanPose = _simulator.EstimatedPose;
         if (!animate)
         {
-            _mapCanvas.ResetLaserHistory();
+            // Redrawing every past beam on each USB scan gets slower as the map grows.
+            if (!keepLaserHistory)
+            {
+                _mapCanvas.ResetLaserHistory();
+            }
+
             _animationStart = _simulator.EstimatedPose;
             _animationTarget = _simulator.EstimatedPose;
             _mapCanvas.RobotPose = _simulator.EstimatedPose;
@@ -498,6 +506,8 @@ internal sealed class MainForm : Form
         _qualityLabel.Text = _serialReceiver is not null
             ? _simulator.IsAwaitingInitialAlignment
                 ? "Aguardando canto de 90°"
+                : _simulator.IsLocalizationLost
+                ? "Localização perdida: mapa preservado"
                 : "Sem odometria"
             : double.IsNaN(_simulator.LastMatchError)
             ? "Localizacao indisponivel: varredura vazia"
@@ -557,6 +567,7 @@ internal sealed class MainForm : Form
         }
 
         StopSimulation();
+        _latestScan = null;
         _serialReceiver = receiver;
         _simulator.BeginExternalMapping();
         _runButton.Enabled = false;
@@ -605,19 +616,45 @@ internal sealed class MainForm : Form
             return;
         }
 
-        BeginInvoke((Action)(() =>
+        // Only the newest scan matters; queueing every one would freeze the UI.
+        if (Interlocked.Exchange(ref _latestScan, scan) is null)
         {
-            if (_serialReceiver is null || IsDisposed)
-            {
-                return;
-            }
+            BeginInvoke((Action)ProcessScans);
+        }
+    }
 
-            _simulator.AddExternalScan(scan);
-            _inputStatusLabel.Text = _simulator.IsAwaitingInitialAlignment
-                ? $"USB: aguardando canto de 90° ({scan.Count} pontos)"
-                : $"USB: varredura recebida ({scan.Count} pontos)";
-            RefreshView();
-        }));
+    private async void ProcessScans()
+    {
+        if (_processingScans)
+        {
+            return;
+        }
+
+        _processingScans = true;
+        try
+        {
+            while (!IsDisposed && _serialReceiver is { } receiver &&
+                Interlocked.Exchange(ref _latestScan, null) is { } scan)
+            {
+                var fix = await Task.Run(() => _simulator.LocateScan(scan));
+                if (IsDisposed || receiver != _serialReceiver)
+                {
+                    continue;
+                }
+
+                _simulator.ApplyScan(fix);
+                _inputStatusLabel.Text = _simulator.IsAwaitingInitialAlignment
+                    ? $"USB: aguardando canto de 90° ({scan.Count} pontos)"
+                    : _simulator.IsLocalizationLost
+                    ? $"USB: varredura ignorada ({scan.Count} pontos)"
+                    : $"USB: varredura recebida ({scan.Count} pontos)";
+                RefreshView(keepLaserHistory: true);
+            }
+        }
+        finally
+        {
+            _processingScans = false;
+        }
     }
 
     private void OnSerialProtocolError(string message)

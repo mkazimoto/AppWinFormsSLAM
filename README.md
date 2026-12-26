@@ -31,7 +31,11 @@ Para receber os dados do LDS-01RR, conecte o ESP32 ao computador por USB e confi
 
 O projeto de firmware para ESP32 com o LIDAR LDS-01RR da Xiaomi está disponível em [xiaomi-lidar-lds01rr](https://github.com/mkazimoto/xiaomi-lidar-lds01rr).
 
-No modo USB, o mapeamento aguarda uma varredura que contenha duas paredes perpendiculares próximas. Esse canto define os eixos horizontal e vertical do mapa e a orientação inicial do robô na origem (0, 0). O referencial é girado 90° no sentido horário e depois invertido verticalmente, incluindo os feixes e a orientação do robô. As varreduras anteriores não são adicionadas ao mapa. Nas varreduras seguintes, cantos detectados ajudam a preservar o alinhamento; sem um canto visível, a correspondência continua sujeita a deriva. A orientação é determinada apenas até uma ambiguidade de 90°; não há informação de norte absoluto. O ESP32 envia somente leituras do LIDAR, sem odometria ou pose, portanto a posição de um robô em movimento não é confiável. Os dados USB não são salvos como mapas concluídos.
+No modo USB, o mapeamento aguarda uma varredura que contenha duas paredes perpendiculares próximas. Esse canto define os eixos horizontal e vertical do mapa e a orientação inicial do robô na origem (0, 0). O referencial é girado 90° no sentido horário e depois invertido verticalmente, incluindo os feixes e a orientação do robô. As varreduras anteriores não são adicionadas ao mapa. A orientação é determinada apenas até uma ambiguidade de 90°; não há informação de norte absoluto.
+
+Depois disso o mapa é estático: paredes gravadas não giram, não se movem nem são apagadas. É a posição e a orientação do robô que se ajustam para encaixar cada varredura no mapa, procurando até 1 m em torno da última pose confiável e em qualquer ângulo. Somente varreduras com encaixe confiável acrescentam áreas novas. Quando menos de 60% das leituras coincidem com o mapa, ou quando posições diferentes explicam igualmente a varredura (por exemplo, apenas uma parede reta), a barra inferior mostra **Localização perdida: mapa preservado**, a varredura é ignorada e o robô permanece na última pose confiável.
+
+O ESP32 envia somente leituras do LIDAR, sem odometria ou pose. Em salas simétricas, giros ou deslocamentos grandes podem ser confundidos com a posição espelhada; se o robô se afastar mais de 1 m enquanto a localização estiver perdida, é preciso trazê-lo de volta. Objetos móveis que entrarem no mapa permanecem até a reconexão do USB. Os dados USB não são salvos como mapas concluídos.
 
 Estão disponíveis três ambientes: dois cômodos ligados por uma passagem, uma sala aberta e uma sala com uma ilha central. O robô começa no canto superior direito e segue uma rota predefinida para o ambiente escolhido enquanto novas leituras são adicionadas ao mapa. A seleção usa exemplos internos; não há importação de arquivos de mapa.
 
@@ -53,7 +57,7 @@ O simulador gera até 180 retornos por varredura, adiciona ruído às leituras e
 
 A posição e a orientação exibidas são interpoladas entre as estimativas para suavizar a animação, sem alterar a frequência das varreduras.
 
-O aplicativo pode receber varreduras de um ESP32 via USB serial, mas não implementa a decodificação direta do LDS-01RR nem estima pose no modo USB. No modo de demonstração, a rota é predefinida e não representa navegação autônoma; os resultados e a precisão não são adequados para controle de um robô real.
+O aplicativo pode receber varreduras de um ESP32 via USB serial, mas não implementa a decodificação direta do LDS-01RR e, no modo USB, estima a pose apenas pelo LIDAR, sem odometria. No modo de demonstração, a rota é predefinida e não representa navegação autônoma; os resultados e a precisão não são adequados para controle de um robô real.
 
 ## Arquivos principais
 
@@ -62,4 +66,5 @@ O aplicativo pode receber varreduras de um ESP32 via USB serial, mas não implem
 - [Esp32LidarSerialReceiver.cs](Esp32LidarSerialReceiver.cs): leitura serial USB e montagem de varreduras CSV do ESP32.
 - [MapCanvas.cs](MapCanvas.cs): desenho do mapa, dos feixes e do robô.
 - [SlamSimulator.cs](SlamSimulator.cs): ambiente, movimento, leituras sintéticas e estimativa de pose.
+- [ScanLocalizer.cs](ScanLocalizer.cs): localização do robô no mapa estático no modo USB.
 - [MapStorage.cs](MapStorage.cs): persistência e validação dos mapas concluídos.

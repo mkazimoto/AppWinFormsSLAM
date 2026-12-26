@@ -8,12 +8,13 @@ internal sealed class Esp32LidarSerialReceiver : IDisposable
 {
     private const double MaxRangeMillimeters = 6500;
     private const int MaxLineLength = 256;
+    private const int ReadTimeoutMilliseconds = 200;
     private readonly SerialPort _port;
     private readonly StringBuilder _buffer = new();
     private readonly List<PointF> _scan = [];
-    private readonly object _sync = new();
+    private Thread? _reader;
+    private volatile bool _stopping;
     private double? _previousAngle;
-    private bool _readErrorReported;
     private bool _discardingLine;
 
     public Esp32LidarSerialReceiver(string portName, int baudRate)
@@ -21,9 +22,9 @@ internal sealed class Esp32LidarSerialReceiver : IDisposable
         _port = new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One)
         {
             Handshake = Handshake.None,
-            NewLine = "\n"
+            NewLine = "\n",
+            ReadTimeout = ReadTimeoutMilliseconds
         };
-        _port.DataReceived += OnDataReceived;
         _port.ErrorReceived += OnErrorReceived;
     }
 
@@ -31,11 +32,17 @@ internal sealed class Esp32LidarSerialReceiver : IDisposable
     public event Action<string>? ProtocolError;
     public event Action<Exception>? ReadError;
 
-    public void Start() => _port.Open();
+    public void Start()
+    {
+        _port.Open();
+        _reader = new Thread(ReadLoop) { IsBackground = true, Name = "Leitura ESP32" };
+        _reader.Start();
+    }
 
     public void Dispose()
     {
-        _port.DataReceived -= OnDataReceived;
+        _stopping = true;
+        _reader?.Join();
         _port.ErrorReceived -= OnErrorReceived;
         if (_port.IsOpen)
         {
@@ -45,48 +52,61 @@ internal sealed class Esp32LidarSerialReceiver : IDisposable
         _port.Dispose();
     }
 
-    private void OnDataReceived(object sender, SerialDataReceivedEventArgs e)
+    // SerialPort.DataReceived exhausts the thread pool that its own reads depend on, stalling the app.
+    private void ReadLoop()
     {
-        try
+        var characters = new char[1024];
+        while (!_stopping)
         {
-            lock (_sync)
+            try
             {
-                foreach (var character in _port.ReadExisting())
+                var count = _port.Read(characters, 0, characters.Length);
+                for (var i = 0; i < count; i++)
                 {
-                    if (character == '\n')
-                    {
-                        if (!_discardingLine)
-                        {
-                            ProcessLine(_buffer.ToString().Trim());
-                        }
-
-                        _buffer.Clear();
-                        _discardingLine = false;
-                    }
-                    else if (_discardingLine)
-                    {
-                        continue;
-                    }
-                    else if (_buffer.Length < MaxLineLength)
-                    {
-                        _buffer.Append(character);
-                    }
-                    else
-                    {
-                        _buffer.Clear();
-                        _discardingLine = true;
-                        ProtocolError?.Invoke("linha excede 256 caracteres");
-                    }
+                    ProcessCharacter(characters[i]);
                 }
             }
-        }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException)
-        {
-            if (!_readErrorReported)
+            catch (TimeoutException)
             {
-                _readErrorReported = true;
-                ReadError?.Invoke(ex);
             }
+            catch (Exception ex) when (
+                ex is IOException or InvalidOperationException or OperationCanceledException or UnauthorizedAccessException)
+            {
+                if (!_stopping)
+                {
+                    ReadError?.Invoke(ex);
+                }
+
+                return;
+            }
+        }
+    }
+
+    private void ProcessCharacter(char character)
+    {
+        if (character == '\n')
+        {
+            if (!_discardingLine)
+            {
+                ProcessLine(_buffer.ToString().Trim());
+            }
+
+            _buffer.Clear();
+            _discardingLine = false;
+        }
+        else if (_discardingLine)
+        {
+            return;
+        }
+        else if (_buffer.Length < MaxLineLength)
+        {
+            _buffer.Append(character);
+        }
+        else
+        {
+            _buffer.Clear();
+            _discardingLine = true;
+            ProtocolError?.Invoke("linha excede 256 caracteres");
         }
     }
 

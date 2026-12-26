@@ -65,6 +65,25 @@ var noisyCorner = Enumerable.Range(0, 41)
 Require(InitialWallAlignment.TryFindRotation(noisyCorner, out var noisyRotation) &&
     Math.Abs(noisyRotation + 0.4) < 2 * Math.PI / 180, "A noisy corner must be aligned.");
 
+// Walls lying on a bin edge are split in half when straight, so a tilted line used to score higher.
+foreach (var degrees in new[] { 7d, 23, 38, 61 })
+{
+    var noise = new Random(5);
+    var heading = degrees * Math.PI / 180;
+    var smallRoom = Enumerable.Range(0, 360).Select(ray =>
+    {
+        var local = ray * Math.PI / 180;
+        var x = Math.Cos(local + heading);
+        var y = Math.Sin(local + heading);
+        var distance = Math.Min((x > 0 ? 0.92 : -2.2) / x, (y > 0 ? 0.44 : -1.72) / y) +
+            (noise.NextDouble() - 0.5) * 0.03;
+        return new PointF((float)(distance * Math.Cos(local)), (float)(distance * Math.Sin(local)));
+    }).ToArray();
+    Require(InitialWallAlignment.TryFindRotation(smallRoom, out var rotation), $"Small room at {degrees}° was not detected.");
+    var tilt = Math.IEEERemainder(rotation - heading, Math.PI / 2) * 180 / Math.PI;
+    Require(Math.Abs(tilt) < 1, $"Small room at {degrees}° was left tilted by {tilt:F1}°.");
+}
+
 var simulator = new SlamSimulator();
 simulator.BeginExternalMapping();
 simulator.AddExternalScan(singleWall);
@@ -113,9 +132,68 @@ Require(simulator.ScanCount == scanCount + 7 &&
 var partialScan = RoomScan(105 * Math.PI / 180).Take(20).ToArray();
 Require(!InitialWallAlignment.TryFindRotation(partialScan, out _),
     "The partial scan must not contain a detectable corner.");
+var poseBeforeAmbiguousScan = simulator.EstimatedPose;
+var mapBeforeAmbiguousScan = simulator.MapPoints.ToArray();
+var countBeforeLocate = simulator.ScanCount;
+var pendingFix = simulator.LocateScan(RoomScan(61 * Math.PI / 180));
+Require(pendingFix.Found && simulator.ScanCount == countBeforeLocate &&
+    simulator.EstimatedPose == poseBeforeAmbiguousScan &&
+    simulator.MapPoints.SequenceEqual(mapBeforeAmbiguousScan),
+    "Locating a scan must not change the simulator, because it runs off the UI thread.");
 simulator.AddExternalScan(partialScan);
-Require(simulator.ScanCount == scanCount + 8 && double.IsFinite(simulator.LastMatchError),
-    "Mapping must continue when a scan does not contain a corner.");
+Require(simulator.IsLocalizationLost && simulator.ScanCount == scanCount + 7 &&
+    simulator.EstimatedPose == poseBeforeAmbiguousScan &&
+    simulator.MapPoints.SequenceEqual(mapBeforeAmbiguousScan),
+    "A single straight wall is ambiguous and must not change the pose or the map.");
+simulator.AddExternalScan(RoomScan(105 * Math.PI / 180));
+Require(!simulator.IsLocalizationLost && simulator.ScanCount == scanCount + 8,
+    "Localization must recover with the next reliable scan.");
+
+// Physical displacement (x, 0) appears as (0, x) on the map.
+static PointF[] MovedRoomScan(double x, double heading) => Enumerable.Range(0, 360).Select(degrees =>
+{
+    var local = degrees * Math.PI / 180;
+    var c = Math.Cos(local + heading);
+    var s = Math.Sin(local + heading);
+    var distance = Math.Min(((c > 0 ? 2 : -4) - x) / c, (s > 0 ? 1.5 : -2.5) / s);
+    return new PointF((float)(distance * Math.Cos(local)), (float)(distance * Math.Sin(local)));
+}).ToArray();
+
+static double AngleError(double actual, double expected) =>
+    Math.Abs(Math.IEEERemainder(actual - expected, 2 * Math.PI));
+
+foreach (var (move, heading) in new[] { (0.3, 57d), (0.8, 27d), (0.8, 140d) })
+{
+    simulator.BeginExternalMapping();
+    simulator.AddExternalScan(roomScan);
+    var walls = simulator.MapPoints.ToArray();
+    simulator.AddExternalScan(MovedRoomScan(move, heading * Math.PI / 180));
+    var moved = simulator.EstimatedPose;
+    Require(!simulator.IsLocalizationLost && Math.Abs(moved.X) < 0.05 && Math.Abs(moved.Y - move) < 0.05 &&
+        AngleError(moved.Theta, (90 - heading) * Math.PI / 180) < Math.PI / 180,
+        $"The robot must adapt to a {move} m move at {heading}°, got {moved}.");
+    Require(walls.All(simulator.MapPoints.Contains) && simulator.MapPoints.Count < walls.Length + 30,
+        "A relocated robot must not move, erase or thicken mapped walls.");
+}
+
+// Most of the view is blocked by an object that does not line up with the walls.
+var blocked = MovedRoomScan(0, 27 * Math.PI / 180);
+for (var degrees = 0; degrees < 200; degrees++)
+{
+    var point = Rotate(0.8, (degrees % 100 - 50) * 0.012, degrees < 100 ? 0.9 : 2.4);
+    blocked[degrees] = point;
+}
+
+simulator.BeginExternalMapping();
+simulator.AddExternalScan(roomScan);
+var mapBeforeObject = simulator.MapPoints.ToArray();
+for (var i = 0; i < 4; i++)
+{
+    simulator.AddExternalScan(blocked);
+}
+
+Require(simulator.IsLocalizationLost && simulator.MapPoints.SequenceEqual(mapBeforeObject),
+    "An unreliable scan must never rotate, add or erase walls.");
 simulator.BeginExternalMapping();
 var detailedScan = Corner(0).Concat(new[] { new PointF(3, 2), new PointF(3.025f, 2) }).ToArray();
 simulator.AddExternalScan(detailedScan);
