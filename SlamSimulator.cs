@@ -434,23 +434,15 @@ internal sealed class SlamSimulator
         var s = Math.Sin(pose.Theta);
         var originX = (int)Math.Round((pose.X - GridOriginX) / GridResolution);
         var originY = (int)Math.Round((pose.Y - GridOriginY) / GridResolution);
-        var clearedCells = new HashSet<int>();
-        var scanEndpointCells = new HashSet<int>();
         foreach (var point in scan)
         {
             var worldX = pose.X + c * point.X - s * point.Y;
             var worldY = pose.Y + s * point.X + c * point.Y;
             var x = (int)Math.Round((worldX - GridOriginX) / GridResolution);
             var y = (int)Math.Round((worldY - GridOriginY) / GridResolution);
-            AddLaserCells(originX, originY, x, y, clearedCells);
-            if (x < 0 || x >= GridWidth || y < 0 || y >= GridHeight)
-            {
-                continue;
-            }
-
-            var endpointIndex = y * GridWidth + x;
-            scanEndpointCells.Add(endpointIndex);
-            if (!_mappedCells.Add(endpointIndex))
+            AddLaserCells(originX, originY, x, y);
+            if (x < 0 || x >= GridWidth || y < 0 || y >= GridHeight ||
+                !_mappedCells.Add(y * GridWidth + x))
             {
                 continue;
             }
@@ -461,21 +453,9 @@ internal sealed class SlamSimulator
             _mapPoints.Add(mapPoint);
             AddPointToDistanceField(mapPoint, x, y);
         }
-
-        clearedCells.ExceptWith(scanEndpointCells);
-        if (clearedCells.Count > 0 && _mapPoints.RemoveAll(point =>
-        {
-            var x = (int)Math.Round((point.X - GridOriginX) / GridResolution);
-            var y = (int)Math.Round((point.Y - GridOriginY) / GridResolution);
-            return clearedCells.Contains(y * GridWidth + x);
-        }) > 0)
-        {
-            _mappedCells.ExceptWith(clearedCells);
-            RebuildDistanceField();
-        }
     }
 
-    private void AddLaserCells(int x, int y, int endX, int endY, HashSet<int> clearedCells)
+    private void AddLaserCells(int x, int y, int endX, int endY)
     {
         var dx = Math.Abs(endX - x);
         var dy = -Math.Abs(endY - y);
@@ -488,11 +468,6 @@ internal sealed class SlamSimulator
             if (x >= 0 && x < GridWidth && y >= 0 && y < GridHeight)
             {
                 var index = y * GridWidth + x;
-                if (_mappedCells.Contains(index))
-                {
-                    clearedCells.Add(index);
-                }
-
                 if (!_seenLaserCells[index])
                 {
                     _seenLaserCells[index] = true;
@@ -512,17 +487,6 @@ internal sealed class SlamSimulator
                 error += dx;
                 y += stepY;
             }
-        }
-    }
-
-    private void RebuildDistanceField()
-    {
-        Array.Fill(_mapDistances, MatchDistance * MatchDistance);
-        foreach (var point in _mapPoints)
-        {
-            var x = (int)Math.Round((point.X - GridOriginX) / GridResolution);
-            var y = (int)Math.Round((point.Y - GridOriginY) / GridResolution);
-            AddPointToDistanceField(point, x, y);
         }
     }
 

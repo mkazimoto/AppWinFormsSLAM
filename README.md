@@ -43,8 +43,6 @@ Na visualização:
 - **Verde**: posição estimada do robô, com contorno preto.
 - **Vermelho**: seta indicando a orientação do robô.
 
-Quando um feixe atravessa uma célula de obstáculo mapeada e retorna mais adiante, a célula antiga é removida como obstáculo temporário. Pontos atingidos por algum feixe da varredura atual são preservados.
-
 A barra inferior mostra a pose estimada (X e Y em metros e orientação em graus), o número de varreduras, o tamanho do mapa em pontos e o erro de correspondência em metros quadrados.
 
 ## Funcionamento e limitações
