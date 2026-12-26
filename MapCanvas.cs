@@ -8,13 +8,19 @@ internal sealed class MapCanvas : Control
     private static readonly Color LaserHistoryColor = Color.FromArgb(115, 125, 130);
     private readonly Bitmap _laserHistory = new(SlamSimulator.GridWidth, SlamSimulator.GridHeight);
     private int _drawnLaserCells;
+    private float _zoomFactor = 1;
+    private PointF _panOffset;
+    private Point _lastMousePosition;
+    private bool _isPanning;
 
     public MapCanvas()
     {
+        SetStyle(ControlStyles.Selectable, true);
         DoubleBuffered = true;
         BackColor = BackgroundColor;
         Dock = DockStyle.Fill;
         MinimumSize = new Size(400, 300);
+        TabStop = true;
     }
 
     public IReadOnlyList<PointF> MapPoints { get; set; } = Array.Empty<PointF>();
@@ -29,13 +35,15 @@ internal sealed class MapCanvas : Control
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         e.Graphics.Clear(BackgroundColor);
 
-        var scale = Math.Min((ClientSize.Width - 60f) / 12f, (ClientSize.Height - 60f) / 10f);
+        var scale = GetBaseScale() * _zoomFactor;
         if (scale <= 0)
         {
             return;
         }
 
-        var center = new PointF(ClientSize.Width / 2f, ClientSize.Height / 2f);
+        var center = new PointF(
+            ClientSize.Width / 2f + _panOffset.X,
+            ClientSize.Height / 2f + _panOffset.Y);
         DrawGrid(e.Graphics, center, scale);
         DrawLaserHistory(e.Graphics, center, scale);
         DrawScan(e.Graphics, center, scale);
@@ -49,6 +57,78 @@ internal sealed class MapCanvas : Control
         using var graphics = Graphics.FromImage(_laserHistory);
         graphics.Clear(Color.Transparent);
         _drawnLaserCells = 0;
+    }
+
+    public void ZoomIn() => SetZoomFactor(Math.Min(_zoomFactor * 1.25f, 4f));
+
+    public void ZoomOut() => SetZoomFactor(Math.Max(_zoomFactor / 1.25f, 0.5f));
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        Focus();
+        base.OnMouseEnter(e);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left)
+        {
+            Focus();
+            _isPanning = true;
+            _lastMousePosition = e.Location;
+            Cursor = Cursors.SizeAll;
+            Capture = true;
+        }
+
+        base.OnMouseDown(e);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        if (_isPanning)
+        {
+            _panOffset.X += e.X - _lastMousePosition.X;
+            _panOffset.Y += e.Y - _lastMousePosition.Y;
+            _lastMousePosition = e.Location;
+            Invalidate();
+        }
+
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left)
+        {
+            _isPanning = false;
+            Capture = false;
+            Cursor = Cursors.Default;
+        }
+
+        base.OnMouseUp(e);
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        if (!Capture && _isPanning)
+        {
+            _isPanning = false;
+            Cursor = Cursors.Default;
+        }
+
+        base.OnMouseCaptureChanged(e);
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        var steps = e.Delta / 120;
+        if (steps != 0)
+        {
+            var zoomFactor = (float)Math.Clamp(_zoomFactor * Math.Pow(1.25, steps), 0.5, 4);
+            SetZoomFactor(zoomFactor, e.Location);
+        }
+
+        base.OnMouseWheel(e);
     }
 
     protected override void Dispose(bool disposing)
@@ -194,6 +274,35 @@ internal sealed class MapCanvas : Control
 
     private static PointF ToScreen(double x, double y, PointF center, float scale) =>
         new(center.X + (float)x * scale, center.Y - (float)y * scale);
+
+    private void SetZoomFactor(float zoomFactor, Point? anchor = null)
+    {
+        if (_zoomFactor == zoomFactor)
+        {
+            return;
+        }
+
+        if (anchor is Point position)
+        {
+            var baseCenterX = ClientSize.Width / 2f;
+            var baseCenterY = ClientSize.Height / 2f;
+            var centerX = baseCenterX + _panOffset.X;
+            var centerY = baseCenterY + _panOffset.Y;
+            var oldScale = GetBaseScale() * _zoomFactor;
+            var worldX = (position.X - centerX) / oldScale;
+            var worldY = (centerY - position.Y) / oldScale;
+            var newScale = GetBaseScale() * zoomFactor;
+            _panOffset = new PointF(
+                position.X - baseCenterX - worldX * newScale,
+                position.Y - baseCenterY + worldY * newScale);
+        }
+
+        _zoomFactor = zoomFactor;
+        Invalidate();
+    }
+
+    private float GetBaseScale() =>
+        Math.Min((ClientSize.Width - 60f) / 12f, (ClientSize.Height - 60f) / 10f);
 }
 
 internal static class GraphicsExtensions

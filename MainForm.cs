@@ -93,6 +93,40 @@ internal sealed class MainForm : Form
         _resetButton.FlatAppearance.BorderSize = 0;
         _resetButton.Click += (_, _) => ResetSimulation();
 
+        var zoomLabel = new Label
+        {
+            Text = "Zoom:",
+            AutoSize = true,
+            Margin = new Padding(10, 10, 2, 0)
+        };
+        var zoomOutButton = new Button
+        {
+            Text = "-",
+            Width = 38,
+            Height = 34,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(52, 65, 80),
+            ForeColor = Color.White,
+            AccessibleName = "Diminuir zoom",
+            Margin = new Padding(0, 0, 2, 0)
+        };
+        zoomOutButton.FlatAppearance.BorderSize = 0;
+        zoomOutButton.Click += (_, _) => _mapCanvas.ZoomOut();
+
+        var zoomInButton = new Button
+        {
+            Text = "+",
+            Width = 38,
+            Height = 34,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(52, 65, 80),
+            ForeColor = Color.White,
+            AccessibleName = "Aumentar zoom",
+            Margin = new Padding(0)
+        };
+        zoomInButton.FlatAppearance.BorderSize = 0;
+        zoomInButton.Click += (_, _) => _mapCanvas.ZoomIn();
+
         var resetButton = _resetButton;
 
         var title = new Label
@@ -163,6 +197,9 @@ internal sealed class MainForm : Form
 
         toolbar.Controls.Add(_runButton);
         toolbar.Controls.Add(resetButton);
+        toolbar.Controls.Add(zoomLabel);
+        toolbar.Controls.Add(zoomOutButton);
+        toolbar.Controls.Add(zoomInButton);
         toolbar.Controls.Add(title);
         toolbar.Controls.Add(mapLabel);
         toolbar.Controls.Add(_mapSelector);
