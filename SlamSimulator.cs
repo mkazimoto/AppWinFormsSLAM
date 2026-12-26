@@ -200,6 +200,13 @@ internal sealed class SlamSimulator
             return;
         }
 
+        if (ScanCount > 0)
+        {
+            var match = MatchScan(scan, EstimatedPose, Math.PI, 0.025);
+            EstimatedPose = match.Pose;
+            LastMatchError = match.Error;
+        }
+
         CurrentScan = scan.ToArray();
         AddScanToMap(CurrentScan, EstimatedPose);
         ScanCount++;
@@ -297,7 +304,9 @@ internal sealed class SlamSimulator
 
     private (Pose2D Pose, double Error) MatchScan(
         IReadOnlyList<PointF> current,
-        Pose2D prediction)
+        Pose2D prediction,
+        double angleWindow = 0.05,
+        double angleStep = 0.025)
     {
         if (current.Count == 0)
         {
@@ -308,8 +317,6 @@ internal sealed class SlamSimulator
         var bestError = double.MaxValue;
         const double translationWindow = 0.12;
         const double translationStep = 0.04;
-        const double angleWindow = 0.05;
-        const double angleStep = 0.025;
         const int sampleStride = 3;
 
         for (var dxOffset = -translationWindow; dxOffset <= translationWindow + 1e-6; dxOffset += translationStep)
