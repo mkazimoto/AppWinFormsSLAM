@@ -175,8 +175,8 @@ internal sealed class MapCanvas : Control
     {
         using var outlineBrush = new SolidBrush(Color.FromArgb(14, 20, 26));
         using var pointBrush = new SolidBrush(Color.Black);
-        var cellSize = Math.Max(2f, scale * (float)SlamSimulator.GridResolution);
-        var outlineSize = Math.Max(cellSize + 1f, scale * (float)SlamSimulator.GridResolution * 1.7f);
+        var cellSize = scale * (float)SlamSimulator.GridResolution;
+        var outlineSize = cellSize * 1.7f;
         foreach (var point in MapPoints)
         {
             var screen = ToScreen(point.X, point.Y, center, scale);
@@ -242,19 +242,21 @@ internal sealed class MapCanvas : Control
         using var bodyBrush = new SolidBrush(Color.FromArgb(98, 220, 140));
         using var haloPen = new Pen(Color.FromArgb(150, 98, 220, 140), 3);
         using var outlinePen = new Pen(Color.Black, 2);
-        using var arrowCap = new AdjustableArrowCap(3, 4);
+        using var arrowCap = new AdjustableArrowCap(0.06f * scale, 0.08f * scale);
         using var headingPen = new Pen(Color.Red, 3) { CustomEndCap = arrowCap };
         using var labelBrush = new SolidBrush(Color.White);
         using var labelBackground = new SolidBrush(Color.FromArgb(220, 25, 34, 44));
         using var font = new Font("Segoe UI", 9, FontStyle.Bold);
+        var bodyRadius = 0.16f * scale;
+        var haloRadius = 0.26f * scale;
         var label = $"Robo: X {RobotPose.X:F2} m  Y {RobotPose.Y:F2} m";
         var labelSize = graphics.MeasureString(label, font);
-        var labelX = Math.Clamp(position.X + 15, 0, Math.Max(0, ClientSize.Width - labelSize.Width - 8));
-        var labelY = Math.Clamp(position.Y + 15, 0, Math.Max(0, ClientSize.Height - labelSize.Height - 4));
-        graphics.DrawEllipse(haloPen, position.X - 13, position.Y - 13, 26, 26);
-        graphics.FillEllipse(bodyBrush, position.X - 8, position.Y - 8, 16, 16);
+        var labelX = Math.Clamp(position.X + haloRadius + 4, 0, Math.Max(0, ClientSize.Width - labelSize.Width - 8));
+        var labelY = Math.Clamp(position.Y + haloRadius + 4, 0, Math.Max(0, ClientSize.Height - labelSize.Height - 4));
+        graphics.DrawEllipse(haloPen, position.X - haloRadius, position.Y - haloRadius, haloRadius * 2, haloRadius * 2);
+        graphics.FillEllipse(bodyBrush, position.X - bodyRadius, position.Y - bodyRadius, bodyRadius * 2, bodyRadius * 2);
         graphics.DrawLine(headingPen, position, headingEnd);
-        graphics.DrawEllipse(outlinePen, position.X - 8, position.Y - 8, 16, 16);
+        graphics.DrawEllipse(outlinePen, position.X - bodyRadius, position.Y - bodyRadius, bodyRadius * 2, bodyRadius * 2);
         graphics.FillRectangle(labelBackground, labelX, labelY, labelSize.Width + 8, labelSize.Height + 4);
         graphics.DrawString(label, font, labelBrush, labelX + 4, labelY + 2);
     }
