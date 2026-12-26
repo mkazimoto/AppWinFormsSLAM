@@ -251,22 +251,22 @@ internal sealed class MapCanvas : Control
     private void DrawRobot(Graphics graphics, PointF center, float scale)
     {
         var position = ToScreen(RobotPose.X, RobotPose.Y, center, scale);
-        var headingEnd = ToScreen(
-            RobotPose.X + Math.Cos(RobotPose.Theta) * 0.42,
-            RobotPose.Y + Math.Sin(RobotPose.Theta) * 0.42,
-            center,
-            scale);
+        var robotScale = GetBaseScale();
+        var headingLength = 0.42f * robotScale;
+        var headingEnd = new PointF(
+            position.X + (float)Math.Cos(RobotPose.Theta) * headingLength,
+            position.Y - (float)Math.Sin(RobotPose.Theta) * headingLength);
 
         using var bodyBrush = new SolidBrush(Color.FromArgb(98, 220, 140));
         using var haloPen = new Pen(Color.FromArgb(150, 98, 220, 140), 3);
         using var outlinePen = new Pen(Color.Black, 2);
-        using var arrowCap = new AdjustableArrowCap(0.06f * scale, 0.08f * scale);
+        using var arrowCap = new AdjustableArrowCap(0.06f * robotScale, 0.08f * robotScale);
         using var headingPen = new Pen(Color.Red, 3) { CustomEndCap = arrowCap };
         using var labelBrush = new SolidBrush(Color.White);
         using var labelBackground = new SolidBrush(Color.FromArgb(220, 25, 34, 44));
         using var font = new Font("Segoe UI", 9, FontStyle.Bold);
-        var bodyRadius = 0.16f * scale;
-        var haloRadius = 0.26f * scale;
+        var bodyRadius = 0.16f * robotScale;
+        var haloRadius = 0.26f * robotScale;
         var label = $"Robo: X {RobotPose.X:F2} m  Y {RobotPose.Y:F2} m";
         var labelSize = graphics.MeasureString(label, font);
         var labelX = Math.Clamp(position.X + haloRadius + 4, 0, Math.Max(0, ClientSize.Width - labelSize.Width - 8));
