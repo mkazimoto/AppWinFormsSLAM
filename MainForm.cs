@@ -425,7 +425,8 @@ internal sealed class MainForm : Form
 
     private void RefreshView(bool animate = false, bool keepLaserHistory = false)
     {
-        _mapCanvas.MapPoints = _simulator.MapPoints;
+        _mapCanvas.WallPoints = _simulator.WallPoints;
+        _mapCanvas.TemporaryPoints = _simulator.TemporaryPoints;
         _mapCanvas.LaserCells = _simulator.LaserCells;
         // Beams from an unknown pose would be drawn rotated over the map.
         _mapCanvas.CurrentScan = _simulator.IsLocalizationLost ? Array.Empty<PointF>() : _simulator.CurrentScan;

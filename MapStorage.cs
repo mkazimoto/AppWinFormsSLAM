@@ -4,7 +4,7 @@ namespace LidarSlamDemo;
 
 internal sealed class MapStorage
 {
-    internal const int CurrentVersion = 2;
+    internal const int CurrentVersion = 3;
     private const int LegacyGridWidth = 281;
     private const int LegacyGridHeight = 241;
     private const long MaxFileSize = 5 * 1024 * 1024;
@@ -67,7 +67,12 @@ internal sealed class MapStorage
             var saved = JsonSerializer.Deserialize<SavedMap>(stream)
                 ?? throw new InvalidDataException("O arquivo do mapa está vazio.");
             Validate(saved, map);
-            return saved.Version == 1 ? UpgradeLegacyMap(saved) : saved;
+            return saved.Version switch
+            {
+                1 => UpgradeLegacyMap(saved),
+                2 => UpgradeVersion2Map(saved),
+                _ => saved
+            };
         }
         catch (FileNotFoundException)
         {
@@ -107,9 +112,11 @@ internal sealed class MapStorage
         var cellCount = saved.Version == 1
             ? LegacyGridWidth * LegacyGridHeight
             : SlamSimulator.GridWidth * SlamSimulator.GridHeight;
-        if ((saved.Version != 1 && saved.Version != CurrentVersion) || saved.Environment != expectedMap ||
-            saved.WallCells is null || saved.LaserCells is null || saved.Scan is null ||
-            saved.WallCells.Length > cellCount || saved.LaserCells.Length > cellCount ||
+        if ((saved.Version != 1 && saved.Version != 2 && saved.Version != CurrentVersion) ||
+            saved.Environment != expectedMap ||
+            saved.WallCells is null || saved.TemporaryCells is null || saved.LaserCells is null || saved.Scan is null ||
+            saved.WallCells.Length > cellCount || saved.TemporaryCells.Length > cellCount ||
+            saved.LaserCells.Length > cellCount ||
             saved.Scan.Length > 180 || saved.ScanCount < 1 ||
             !double.IsFinite(saved.Pose.X) || !double.IsFinite(saved.Pose.Y) || !double.IsFinite(saved.Pose.Theta) ||
             saved.Pose.X < SlamSimulator.GridOriginX ||
@@ -120,7 +127,8 @@ internal sealed class MapStorage
             (saved.MatchError is double error && (!double.IsFinite(error) || error < 0)) ||
             saved.Scan.Any(point => !float.IsFinite(point.X) || !float.IsFinite(point.Y) ||
                                     Math.Abs(point.X) > 7.5f || Math.Abs(point.Y) > 7.5f) ||
-            !ValidCells(saved.WallCells, cellCount) || !ValidCells(saved.LaserCells, cellCount))
+            !ValidCells(saved.WallCells, cellCount) || !ValidCells(saved.TemporaryCells, cellCount) ||
+            !ValidCells(saved.LaserCells, cellCount) || Overlaps(saved.WallCells, saved.TemporaryCells))
         {
             throw new InvalidDataException("O arquivo do mapa contém dados inválidos ou incompatíveis.");
         }
@@ -143,14 +151,34 @@ internal sealed class MapStorage
             }
         }
 
-        return saved with { Version = CurrentVersion, WallCells = walls, LaserCells = laser.ToArray() };
+        return saved with
+        {
+            Version = CurrentVersion,
+            WallCells = walls,
+            TemporaryCells = [],
+            LaserCells = laser.ToArray()
+        };
     }
+
+    private static SavedMap UpgradeVersion2Map(SavedMap saved) =>
+        saved with { Version = CurrentVersion, TemporaryCells = [] };
 
     private static int ConvertLegacyCell(int index) =>
         index / LegacyGridWidth * 2 * SlamSimulator.GridWidth + index % LegacyGridWidth * 2;
 
     private static bool ValidCells(int[] cells, int cellCount) =>
         cells.All(cell => cell >= 0 && cell < cellCount) && cells.Distinct().Count() == cells.Length;
+
+    private static bool Overlaps(int[] first, int[] second)
+    {
+        if (first.Length == 0 || second.Length == 0)
+        {
+            return false;
+        }
+
+        var cells = new HashSet<int>(first);
+        return second.Any(cells.Contains);
+    }
 }
 
 internal sealed record SavedMap
@@ -159,6 +187,7 @@ internal sealed record SavedMap
     public required SimulatedMap Environment { get; init; }
     public required Pose2D Pose { get; init; }
     public required int[] WallCells { get; init; }
+    public int[] TemporaryCells { get; init; } = [];
     public required int[] LaserCells { get; init; }
     public required SavedPoint[] Scan { get; init; }
     public required int ScanCount { get; init; }

@@ -244,6 +244,67 @@ for (var i = 0; i < 100; i++)
 Require(preservedWalls.All(simulator.MapPoints.Contains),
     "The simulator must never remove walls already mapped.");
 
+// A temporary obstacle is confirmed while present, then removed by free beams after it moves away.
+static PointF MapToSensor(PointF mapPoint, Pose2D pose)
+{
+    var dx = mapPoint.X - pose.X;
+    var dy = mapPoint.Y - pose.Y;
+    var c = Math.Cos(pose.Theta);
+    var s = Math.Sin(pose.Theta);
+    return new PointF(
+        (float)(c * dx + s * dy),
+        (float)(s * dx - c * dy));
+}
+
+static bool NearPoint(PointF point, PointF center, double radius) =>
+    Math.Sqrt(Math.Pow(point.X - center.X, 2) + Math.Pow(point.Y - center.Y, 2)) <= radius;
+
+static bool IsRoomWall(PointF point) =>
+    Math.Abs(point.X - 1.5) < 0.06 || Math.Abs(point.X + 2.5) < 0.06 ||
+    Math.Abs(point.Y - 2) < 0.06 || Math.Abs(point.Y + 4) < 0.06;
+
+simulator.BeginExternalMapping();
+simulator.AddExternalScan(roomScan);
+Require(simulator.WallPoints.Count == 0 && simulator.TemporaryPoints.Count == simulator.MapPoints.Count &&
+    simulator.TemporaryPoints.Count > 0,
+    "The first scan must classify mapped cells as temporary obstacles.");
+var temporaryCenter = new PointF(0.7f, 0.9f);
+var temporaryMapPoints = Enumerable.Range(0, 12)
+    .Select(i =>
+    {
+        var angle = i * Math.PI * 2 / 12;
+        return new PointF(
+            (float)(temporaryCenter.X + 0.12 * Math.Cos(angle)),
+            (float)(temporaryCenter.Y + 0.12 * Math.Sin(angle)));
+    })
+    .ToArray();
+var initialPose = simulator.EstimatedPose;
+var scanWithTemporary = roomScan
+    .Concat(temporaryMapPoints.Select(point => MapToSensor(point, initialPose)))
+    .ToArray();
+for (var i = 0; i < 6; i++)
+{
+    simulator.AddExternalScan(scanWithTemporary);
+    Require(!simulator.IsLocalizationLost, "A temporary obstacle inside the room must not break localization.");
+}
+
+var wallsBeforeRemoval = simulator.WallPoints.Where(IsRoomWall).ToArray();
+Require(wallsBeforeRemoval.Length > 0, "Repeated scans must confirm the room walls.");
+Require(simulator.MapPoints.Any(point => NearPoint(point, temporaryCenter, 0.2)),
+    "The temporary obstacle must be mapped while it is present.");
+for (var i = 0; i < 12; i++)
+{
+    simulator.AddExternalScan(RoomScan((27 + i * 1.7) * Math.PI / 180));
+    Require(!simulator.IsLocalizationLost, "Removing a temporary obstacle must not break localization.");
+}
+
+Require(simulator.MapPoints.All(point => !NearPoint(point, temporaryCenter, 0.2)) &&
+    simulator.RemovedObstacleCells > 0,
+    "A temporary obstacle that moved away must be removed from the map.");
+Require(wallsBeforeRemoval.All(simulator.MapPoints.Contains) &&
+    wallsBeforeRemoval.All(simulator.WallPoints.Contains),
+    "Removing a temporary obstacle must not erase fixed walls.");
+
 var testDirectory = Path.Combine(Path.GetTempPath(), $"lidar-map-check-{Guid.NewGuid():N}");
 Directory.CreateDirectory(testDirectory);
 try
@@ -268,7 +329,8 @@ try
         ?? throw new Exception("The legacy map was not loaded.");
     var expectedWalls = oldCells.Select(index =>
         index / oldWidth * 2 * SlamSimulator.GridWidth + index % oldWidth * 2).ToArray();
-    Require(upgraded.Version == MapStorage.CurrentVersion && upgraded.WallCells.SequenceEqual(expectedWalls),
+    Require(upgraded.Version == MapStorage.CurrentVersion && upgraded.WallCells.SequenceEqual(expectedWalls) &&
+        upgraded.TemporaryCells.Length == 0,
         "Legacy wall cells must retain their coordinates.");
     Require(upgraded.LaserCells.Length == 13 && upgraded.LaserCells.Distinct().Count() == 13 &&
         upgraded.LaserCells.All(index => index >= 0 && index < SlamSimulator.GridWidth * SlamSimulator.GridHeight) &&
@@ -281,7 +343,55 @@ try
     storage.Save(upgraded);
     var reloaded = storage.Load(SimulatedMap.TwoRooms);
     Require(reloaded is not null && reloaded.WallCells.SequenceEqual(upgraded.WallCells) &&
+        reloaded.TemporaryCells.Length == 0 &&
         reloaded.LaserCells.SequenceEqual(upgraded.LaserCells), "Upgraded maps must survive saving and reloading.");
+    var version2Map = legacyMap with
+    {
+        Version = 2,
+        WallCells = expectedWalls,
+        TemporaryCells = [],
+        LaserCells = upgraded.LaserCells
+    };
+    var version2Json = JsonSerializer.Serialize(version2Map).Replace("\"TemporaryCells\":[],", "");
+    File.WriteAllText(path, version2Json);
+    var loadedVersion2 = storage.Load(SimulatedMap.TwoRooms)
+        ?? throw new Exception("The version 2 map was not loaded.");
+    Require(loadedVersion2.Version == MapStorage.CurrentVersion &&
+        loadedVersion2.WallCells.SequenceEqual(expectedWalls) && loadedVersion2.TemporaryCells.Length == 0,
+        "Version 2 maps without temporary cells must be upgraded.");
+    var wallCells = new[] { 100 * SlamSimulator.GridWidth + 100, 100 * SlamSimulator.GridWidth + 104 };
+    var temporaryCells = new[] { 120 * SlamSimulator.GridWidth + 200, 121 * SlamSimulator.GridWidth + 201 };
+    var mixedMap = legacyMap with
+    {
+        Version = MapStorage.CurrentVersion,
+        WallCells = wallCells,
+        TemporaryCells = temporaryCells,
+        LaserCells = [],
+        ScanCount = 2
+    };
+    storage.Save(mixedMap);
+    var loadedMixed = storage.Load(SimulatedMap.TwoRooms)
+        ?? throw new Exception("The mixed map was not loaded.");
+    Require(loadedMixed.WallCells.SequenceEqual(wallCells) && loadedMixed.TemporaryCells.SequenceEqual(temporaryCells),
+        "Wall and temporary cells must survive saving and reloading.");
+    simulator.LoadMap(SimulatedMap.TwoRooms);
+    simulator.RestoreMap(loadedMixed);
+    Require(simulator.WallPoints.Count == wallCells.Length && simulator.TemporaryPoints.Count == temporaryCells.Length &&
+        simulator.MapPoints.Count == wallCells.Length + temporaryCells.Length,
+        "Restored maps must keep walls and temporary obstacles in separate layers.");
+    var resavedMixed = simulator.CreateSavedMap();
+    Require(resavedMixed.Version == MapStorage.CurrentVersion &&
+        resavedMixed.WallCells.SequenceEqual(wallCells) && resavedMixed.TemporaryCells.SequenceEqual(temporaryCells),
+        "Saving a completed map must keep walls and temporary obstacles in separate layers.");
+    try
+    {
+        storage.Save(mixedMap with { TemporaryCells = [wallCells[0], temporaryCells[1]] });
+        throw new Exception("Overlapping wall and temporary cells must be rejected.");
+    }
+    catch (InvalidDataException)
+    {
+    }
+
     File.WriteAllText(path, JsonSerializer.Serialize(legacyMap with { WallCells = [oldWidth * 241] }));
     try
     {
