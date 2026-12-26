@@ -61,6 +61,67 @@ internal sealed class SlamSimulator
         new(4.3f, -1.2f)
     ];
 
+    private static readonly PointF[] CorridorRoomsRoute =
+    [
+        new(4.3f, 3.3f),
+        new(3.4f, 2.4f),
+        new(3.4f, 1.0f),
+        new(3.4f, 0.1f),
+        new(3.5f, -1.0f),
+        new(3.5f, -2.8f),
+        new(3.5f, -1.0f),
+        new(3.5f, -0.1f),
+        new(0.4f, 0.0f),
+        new(0.4f, -1.0f),
+        new(0.4f, -2.8f),
+        new(0.4f, -1.0f),
+        new(0.4f, 0.0f),
+        new(-3.3f, 0.0f),
+        new(-3.3f, -1.0f),
+        new(-3.3f, -2.8f),
+        new(-3.3f, -1.0f),
+        new(-3.3f, 0.0f),
+        new(-3.6f, 1.0f),
+        new(-3.6f, 2.8f),
+        new(-3.6f, 1.0f),
+        new(-3.6f, 0.0f),
+        new(0.0f, 0.0f),
+        new(0.0f, 1.0f),
+        new(0.0f, 2.4f),
+        new(0.0f, 1.0f),
+        new(0.0f, 0.0f),
+        new(3.0f, 0.1f),
+        new(3.4f, 1.0f),
+        new(3.4f, 2.4f)
+    ];
+
+    private static readonly PointF[] MazeRoute =
+    [
+        new(4.3f, 3.4f),
+        new(-4.0f, 3.4f),
+        new(-4.0f, 1.8f),
+        new(-4.0f, 3.4f),
+        new(3.5f, 3.4f),
+        new(3.5f, 0.4f),
+        new(1.5f, -0.4f),
+        new(-1.5f, 0.5f),
+        new(-3.8f, 0.5f),
+        new(-3.8f, -1.2f),
+        new(-3.8f, -3.3f),
+        new(-0.2f, -3.3f),
+        new(-0.2f, -2.2f),
+        new(3.8f, -2.2f),
+        new(3.8f, -3.4f),
+        new(3.8f, -2.2f),
+        new(-3.8f, -2.2f),
+        new(-3.8f, -1.2f),
+        new(-3.8f, 0.5f),
+        new(-1.5f, 0.5f),
+        new(1.5f, -0.4f),
+        new(3.5f, 0.4f),
+        new(3.5f, 3.4f)
+    ];
+
     private readonly List<Segment> _segments = [];
     private readonly List<CircleObstacle> _circles = [];
     private readonly List<PointF> _mapPoints = [];
@@ -115,6 +176,8 @@ internal sealed class SlamSimulator
             SimulatedMap.TwoRooms => TwoRoomRoute,
             SimulatedMap.OpenRoom => OpenRoomRoute,
             SimulatedMap.IslandRoom => IslandRoomRoute,
+            SimulatedMap.CorridorRooms => CorridorRoomsRoute,
+            SimulatedMap.Maze => MazeRoute,
             _ => throw new ArgumentOutOfRangeException(nameof(map))
         };
 
@@ -797,6 +860,51 @@ internal sealed class SlamSimulator
                 _circles.Add(new CircleObstacle(-2.6, 0, 0.48));
                 _circles.Add(new CircleObstacle(2.6, 0, 0.48));
                 break;
+            case SimulatedMap.CorridorRooms:
+                AddSegment(-5, 1, -4.05, 1);
+                AddSegment(-3.15, 1, -0.45, 1);
+                AddSegment(0.45, 1, 2.95, 1);
+                AddSegment(3.85, 1, 5, 1);
+                AddSegment(-5, -1, -3.75, -1);
+                AddSegment(-2.85, -1, -0.05, -1);
+                AddSegment(0.85, -1, 3.05, -1);
+                AddSegment(3.95, -1, 5, -1);
+                AddSegment(-1.8, 1, -1.8, 4);
+                AddSegment(1.8, 1, 1.8, 4);
+                AddSegment(-1.4, -4, -1.4, -1);
+                AddSegment(2.0, -4, 2.0, -1);
+                AddRectangle(-4.6, 2.9, -3.9, 3.6);
+                _circles.Add(new CircleObstacle(-2.4, 3.2, 0.4));
+                AddRectangle(-0.9, 3.0, 0.9, 3.5);
+                AddRectangle(-1.6, 1.4, -1.0, 2.1);
+                _circles.Add(new CircleObstacle(1.2, 2.2, 0.35));
+                AddRectangle(2.1, 2.4, 2.7, 3.5);
+                _circles.Add(new CircleObstacle(4.1, 1.9, 0.4));
+                AddRectangle(-4.7, -3.5, -4.0, -2.2);
+                _circles.Add(new CircleObstacle(-2.2, -2.6, 0.4));
+                AddRectangle(0.9, -3.6, 1.6, -2.8);
+                AddRectangle(-1.1, -3.7, -0.2, -3.4);
+                _circles.Add(new CircleObstacle(-0.9, -2.3, 0.35));
+                _circles.Add(new CircleObstacle(2.6, -2.4, 0.4));
+                AddRectangle(4.2, -3.4, 4.8, -2.1);
+                _circles.Add(new CircleObstacle(1.0, 0.45, 0.3));
+                break;
+            case SimulatedMap.Maze:
+                AddSegment(-5, 1.2, 2.0, 1.2);
+                AddSegment(-2.0, -1.2, 5, -1.2);
+                AddSegment(-1.2, 1.2, -1.2, 2.6);
+                AddSegment(0.5, 1.2, 0.5, 0.2);
+                AddSegment(-2.5, -1.2, -2.5, -0.2);
+                AddSegment(1.2, -4, 1.2, -2.6);
+                _circles.Add(new CircleObstacle(-2.5, 1.8, 0.4));
+                AddRectangle(0.8, 2.2, 2.0, 2.7);
+                _circles.Add(new CircleObstacle(2.6, 1.8, 0.35));
+                _circles.Add(new CircleObstacle(2.2, 0.6, 0.35));
+                _circles.Add(new CircleObstacle(-0.5, 0.75, 0.25));
+                _circles.Add(new CircleObstacle(-3.0, -2.7, 0.35));
+                AddRectangle(2.0, -1.8, 3.3, -1.4);
+                _circles.Add(new CircleObstacle(2.4, -3.2, 0.4));
+                break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(map));
         }
@@ -847,5 +955,7 @@ internal enum SimulatedMap
 {
     TwoRooms,
     OpenRoom,
-    IslandRoom
+    IslandRoom,
+    CorridorRooms,
+    Maze
 }

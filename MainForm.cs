@@ -174,7 +174,9 @@ internal sealed class MainForm : Form
         _mapSelector.Items.AddRange([
             new MapOption("Dois cômodos", SimulatedMap.TwoRooms),
             new MapOption("Sala aberta", SimulatedMap.OpenRoom),
-            new MapOption("Sala com ilha", SimulatedMap.IslandRoom)
+            new MapOption("Sala com ilha", SimulatedMap.IslandRoom),
+            new MapOption("Corredor central", SimulatedMap.CorridorRooms),
+            new MapOption("Labirinto", SimulatedMap.Maze)
         ]);
         _mapSelector.SelectedIndex = 0;
         _mapSelector.SelectedIndexChanged += (_, _) => ChangeMap();

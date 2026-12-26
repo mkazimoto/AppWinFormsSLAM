@@ -102,6 +102,8 @@ internal sealed class MapStorage
             SimulatedMap.TwoRooms => "dois-comodos.json",
             SimulatedMap.OpenRoom => "sala-aberta.json",
             SimulatedMap.IslandRoom => "sala-com-ilha.json",
+            SimulatedMap.CorridorRooms => "corredor-central.json",
+            SimulatedMap.Maze => "labirinto.json",
             _ => throw new ArgumentOutOfRangeException(nameof(map))
         };
         return Path.Combine(_directory, fileName);

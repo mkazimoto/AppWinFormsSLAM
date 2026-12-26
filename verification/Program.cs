@@ -215,10 +215,29 @@ simulator.Reset();
 Require(!simulator.IsAwaitingInitialAlignment, "Resetting the simulator must leave USB initialization.");
 foreach (var map in Enum.GetValues<SimulatedMap>())
 {
-    simulator.LoadMap(map);
-    simulator.Step();
-    Require(simulator.ScanCount == 2 && simulator.MapPoints.Count > 0 && !simulator.IsAwaitingInitialAlignment,
+    var mapSimulator = map is SimulatedMap.TwoRooms or SimulatedMap.OpenRoom or SimulatedMap.IslandRoom
+        ? simulator
+        : new SlamSimulator();
+    mapSimulator.LoadMap(map);
+    mapSimulator.Step();
+    Require(mapSimulator.ScanCount == 2 && mapSimulator.MapPoints.Count > 0 && !mapSimulator.IsAwaitingInitialAlignment,
         $"Simulation mapping must continue normally for {map}.");
+}
+foreach (var map in new[] { SimulatedMap.CorridorRooms, SimulatedMap.Maze })
+{
+    var routeSimulator = new SlamSimulator();
+    routeSimulator.LoadMap(map);
+    var steps = 0;
+    while (!routeSimulator.IsComplete && steps < 2500)
+    {
+        routeSimulator.Step();
+        steps++;
+        Require(!routeSimulator.IsLocalizationLost,
+            $"The robot must stay localized while mapping {map} at step {steps}.");
+    }
+
+    Require(routeSimulator.IsComplete && routeSimulator.ScanCount > 1000,
+        $"The route for {map} must complete and cover the environment.");
 }
 for (var i = 0; i < 15; i++)
 {
