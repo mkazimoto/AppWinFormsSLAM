@@ -173,11 +173,19 @@ internal sealed class MapCanvas : Control
 
     private void DrawMap(Graphics graphics, PointF center, float scale)
     {
+        using var outlineBrush = new SolidBrush(Color.FromArgb(14, 20, 26));
         using var pointBrush = new SolidBrush(Color.Black);
         var cellSize = Math.Max(3f, scale * 0.05f);
+        var outlineSize = Math.Max(cellSize + 2f, scale * 0.085f);
         foreach (var point in MapPoints)
         {
             var screen = ToScreen(point.X, point.Y, center, scale);
+            graphics.FillRectangle(
+                outlineBrush,
+                screen.X - outlineSize / 2,
+                screen.Y - outlineSize / 2,
+                outlineSize,
+                outlineSize);
             graphics.FillRectangle(pointBrush, screen.X - cellSize / 2, screen.Y - cellSize / 2, cellSize, cellSize);
         }
     }
