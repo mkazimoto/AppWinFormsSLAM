@@ -12,6 +12,8 @@ internal sealed class MapCanvas : Control
     private PointF _panOffset;
     private Point _lastMousePosition;
     private bool _isPanning;
+    private double _mapRotation;
+    private bool _alignmentFound;
 
     public MapCanvas()
     {
@@ -28,6 +30,29 @@ internal sealed class MapCanvas : Control
     public IReadOnlyList<PointF> CurrentScan { get; set; } = Array.Empty<PointF>();
     public Pose2D RobotPose { get; set; }
     public Pose2D ScanPose { get; set; }
+
+    public void TryAlignMap()
+    {
+        if (!_alignmentFound && WallAlignment.TryFindRotation(MapPoints, out var rotation))
+        {
+            _mapRotation = rotation;
+            _alignmentFound = true;
+        }
+    }
+
+    public void ResetAlignment()
+    {
+        _mapRotation = 0;
+        _alignmentFound = false;
+    }
+
+    public Pose2D DisplayPose(Pose2D pose)
+    {
+        var c = Math.Cos(_mapRotation);
+        var s = Math.Sin(_mapRotation);
+        return new Pose2D(c * pose.X - s * pose.Y, s * pose.X + c * pose.Y,
+            Math.Atan2(Math.Sin(pose.Theta + _mapRotation), Math.Cos(pose.Theta + _mapRotation)));
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -206,13 +231,14 @@ internal sealed class MapCanvas : Control
             (SlamSimulator.GridHeight - 1) * SlamSimulator.GridResolution) * scale - cellSize / 2;
         var bounds = new RectangleF(
             left, top, SlamSimulator.GridWidth * cellSize, SlamSimulator.GridHeight * cellSize);
-        var interpolation = graphics.InterpolationMode;
-        var pixelOffset = graphics.PixelOffsetMode;
+        var state = graphics.Save();
+        graphics.TranslateTransform(center.X, center.Y);
+        graphics.RotateTransform((float)(-_mapRotation * 180 / Math.PI));
+        graphics.TranslateTransform(-center.X, -center.Y);
         graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
         graphics.PixelOffsetMode = PixelOffsetMode.Half;
         graphics.DrawImage(_laserHistory, bounds);
-        graphics.InterpolationMode = interpolation;
-        graphics.PixelOffsetMode = pixelOffset;
+        graphics.Restore(state);
     }
 
     private void DrawScan(Graphics graphics, PointF center, float scale)
@@ -247,7 +273,8 @@ internal sealed class MapCanvas : Control
         using var labelBrush = new SolidBrush(Color.White);
         using var labelBackground = new SolidBrush(Color.FromArgb(220, 25, 34, 44));
         using var font = new Font("Segoe UI", 9, FontStyle.Bold);
-        var label = $"Robo: X {RobotPose.X:F2} m  Y {RobotPose.Y:F2} m";
+        var displayPose = DisplayPose(RobotPose);
+        var label = $"Robo: X {displayPose.X:F2} m  Y {displayPose.Y:F2} m";
         var labelSize = graphics.MeasureString(label, font);
         var labelX = Math.Clamp(position.X + 15, 0, Math.Max(0, ClientSize.Width - labelSize.Width - 8));
         var labelY = Math.Clamp(position.Y + 15, 0, Math.Max(0, ClientSize.Height - labelSize.Height - 4));
@@ -280,8 +307,13 @@ internal sealed class MapCanvas : Control
         graphics.DrawString("Robo estimado", font, textBrush, ClientSize.Width - 160, 93);
     }
 
-    private static PointF ToScreen(double x, double y, PointF center, float scale) =>
-        new(center.X + (float)x * scale, center.Y - (float)y * scale);
+    private PointF ToScreen(double x, double y, PointF center, float scale)
+    {
+        var c = Math.Cos(_mapRotation);
+        var s = Math.Sin(_mapRotation);
+        return new PointF(center.X + (float)(c * x - s * y) * scale,
+            center.Y - (float)(s * x + c * y) * scale);
+    }
 
     private void SetZoomFactor(float zoomFactor, Point? anchor = null)
     {

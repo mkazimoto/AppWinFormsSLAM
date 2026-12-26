@@ -311,6 +311,7 @@ internal sealed class MainForm : Form
         }
 
         _simulator.Reset();
+        _mapCanvas.ResetAlignment();
         RefreshView();
     }
 
@@ -352,6 +353,7 @@ internal sealed class MainForm : Form
             SetCompletedState();
         }
 
+        _mapCanvas.ResetAlignment();
         RefreshView();
     }
 
@@ -372,6 +374,7 @@ internal sealed class MainForm : Form
         {
             _simulator.RestoreMap(saved);
             SetCompletedState();
+            _mapCanvas.ResetAlignment();
             RefreshView();
         }
     }
@@ -427,6 +430,10 @@ internal sealed class MainForm : Form
         _mapCanvas.LaserCells = _simulator.LaserCells;
         _mapCanvas.CurrentScan = _simulator.CurrentScan;
         _mapCanvas.ScanPose = _simulator.EstimatedPose;
+        if (!animate || _simulator.ScanCount % 5 == 0)
+        {
+            _mapCanvas.TryAlignMap();
+        }
         if (!animate)
         {
             _mapCanvas.ResetLaserHistory();
@@ -557,6 +564,7 @@ internal sealed class MainForm : Form
         StopSimulation();
         _serialReceiver = receiver;
         _simulator.BeginExternalMapping();
+        _mapCanvas.ResetAlignment();
         _runButton.Enabled = false;
         _resetButton.Enabled = false;
         _mapSelector.Enabled = false;
@@ -592,6 +600,7 @@ internal sealed class MainForm : Form
         {
             StopSimulation();
             _simulator.LoadMap(_simulator.CurrentMap);
+            _mapCanvas.ResetAlignment();
             RefreshView();
         }
     }
@@ -646,7 +655,7 @@ internal sealed class MainForm : Form
 
     private void UpdatePoseLabel()
     {
-        var pose = _mapCanvas.RobotPose;
+        var pose = _mapCanvas.DisplayPose(_mapCanvas.RobotPose);
         _poseLabel.Text = $"Pose estimada: X {pose.X,5:F2} m   Y {pose.Y,5:F2} m   θ {pose.Theta * 180 / Math.PI,5:F1}°";
     }
 

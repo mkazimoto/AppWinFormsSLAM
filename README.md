@@ -51,6 +51,8 @@ O simulador gera até 180 retornos por varredura, adiciona ruído às leituras e
 
 A posição e a orientação exibidas são interpoladas entre as estimativas para suavizar a animação, sem alterar a frequência das varreduras.
 
+Ao identificar duas paredes perpendiculares, a visualização é alinhada aos eixos horizontal e vertical. A orientação é fixada até reiniciar ou trocar o mapa; as coordenadas internas do SLAM e os mapas salvos não são alterados. As posições e a orientação mostradas na interface acompanham a rotação visual.
+
 O aplicativo pode receber varreduras de um ESP32 via USB serial, mas não implementa a decodificação direta do LDS-01RR nem estima pose no modo USB. No modo de demonstração, a rota é predefinida e não representa navegação autônoma; os resultados e a precisão não são adequados para controle de um robô real.
 
 ## Arquivos principais
