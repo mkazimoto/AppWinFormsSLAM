@@ -7,7 +7,6 @@ internal sealed class SlamSimulator
     private const int RayCount = 180;
     private const double MaxRange = 6.5;
     private const double MatchDistance = 0.55;
-    private const int ClearPassesToRemove = 3;
     private const double WallMergeDistance = 0.05;
     internal const double GridResolution = 0.025;
     internal const double GridOriginX = -7;
@@ -59,7 +58,6 @@ internal sealed class SlamSimulator
     private readonly List<CircleObstacle> _circles = [];
     private readonly List<PointF> _mapPoints = [];
     private readonly HashSet<int> _mappedCells = [];
-    private readonly int[] _clearPassCounts = new int[GridWidth * GridHeight];
     private readonly List<int> _laserCells = [];
     private readonly bool[] _seenLaserCells = new bool[GridWidth * GridHeight];
     private readonly Random _random = new(41);
@@ -134,7 +132,6 @@ internal sealed class SlamSimulator
 
         _mappedCells.Clear();
         _mapPoints.Clear();
-        Array.Clear(_clearPassCounts);
         Array.Fill(_mapDistances, MatchDistance * MatchDistance);
         foreach (var index in saved.WallCells)
         {
@@ -174,7 +171,6 @@ internal sealed class SlamSimulator
         EstimatedPose = _truePose;
         _mapPoints.Clear();
         _mappedCells.Clear();
-        Array.Clear(_clearPassCounts);
         _laserCells.Clear();
         Array.Clear(_seenLaserCells);
         Array.Fill(_mapDistances, MatchDistance * MatchDistance);
@@ -192,7 +188,6 @@ internal sealed class SlamSimulator
     {
         _mapPoints.Clear();
         _mappedCells.Clear();
-        Array.Clear(_clearPassCounts);
         _laserCells.Clear();
         Array.Clear(_seenLaserCells);
         Array.Fill(_mapDistances, MatchDistance * MatchDistance);
@@ -250,7 +245,7 @@ internal sealed class SlamSimulator
         }
 
         EstimatedPose = fix.Pose;
-        AddScanToMap(CurrentScan, EstimatedPose, preserveWalls: true);
+        AddScanToMap(CurrentScan, EstimatedPose);
         ScanCount++;
     }
 
@@ -274,10 +269,16 @@ internal sealed class SlamSimulator
 
         var scan = GenerateScan(_truePose);
         var prediction = Compose(EstimatedPose, GetOdometryDelta());
-        var (estimatedPose, error) = MatchScan(scan, prediction);
-        EstimatedPose = estimatedPose;
+        var located = ScanLocalizer.TryLocate(scan, prediction, _mapDistances, out var estimatedPose, out var error);
+        IsLocalizationLost = !located;
         LastMatchError = error;
         CurrentScan = scan;
+        if (!located)
+        {
+            return;
+        }
+
+        EstimatedPose = estimatedPose;
         AddScanToMap(scan, EstimatedPose);
         ScanCount++;
     }
@@ -342,69 +343,6 @@ internal sealed class SlamSimulator
             pose.X + c * relative.X - s * relative.Y,
             pose.Y + s * relative.X + c * relative.Y,
             WrapAngle(pose.Theta + relative.Theta));
-    }
-
-    private (Pose2D Pose, double Error) MatchScan(IReadOnlyList<PointF> current, Pose2D prediction)
-    {
-        if (current.Count == 0)
-        {
-            return (prediction, double.NaN);
-        }
-
-        var bestPose = prediction;
-        var bestError = double.MaxValue;
-        const double translationWindow = 0.12;
-        const double translationStep = 0.04;
-        const double angleWindow = 0.05;
-        const double angleStep = 0.025;
-        const int sampleStride = 3;
-
-        for (var dxOffset = -translationWindow; dxOffset <= translationWindow + 1e-6; dxOffset += translationStep)
-        {
-            for (var dyOffset = -translationWindow; dyOffset <= translationWindow + 1e-6; dyOffset += translationStep)
-            {
-                for (var angleOffset = -angleWindow; angleOffset <= angleWindow + 1e-6; angleOffset += angleStep)
-                {
-                    var candidate = new Pose2D(
-                        prediction.X + dxOffset,
-                        prediction.Y + dyOffset,
-                        WrapAngle(prediction.Theta + angleOffset));
-                    var error = ScanError(current, candidate, sampleStride);
-                    if (error < bestError)
-                    {
-                        bestError = error;
-                        bestPose = candidate;
-                    }
-                }
-            }
-        }
-
-        return (bestPose, bestError);
-    }
-
-    private double ScanError(
-        IReadOnlyList<PointF> current,
-        Pose2D candidate,
-        int sampleStride)
-    {
-        var c = Math.Cos(candidate.Theta);
-        var s = Math.Sin(candidate.Theta);
-        var totalError = 0d;
-        var samples = 0;
-
-        for (var i = 0; i < current.Count; i += sampleStride)
-        {
-            var transformedX = candidate.X + c * current[i].X - s * current[i].Y;
-            var transformedY = candidate.Y + s * current[i].X + c * current[i].Y;
-            var x = (int)Math.Round((transformedX - GridOriginX) / GridResolution);
-            var y = (int)Math.Round((transformedY - GridOriginY) / GridResolution);
-            totalError += x >= 0 && x < GridWidth && y >= 0 && y < GridHeight
-                ? _mapDistances[y * GridWidth + x]
-                : MatchDistance * MatchDistance;
-            samples++;
-        }
-
-        return totalError / samples;
     }
 
     private PointF[] GenerateScan(Pose2D pose)
@@ -475,14 +413,12 @@ internal sealed class SlamSimulator
         return nearest;
     }
 
-    private void AddScanToMap(IEnumerable<PointF> scan, Pose2D pose, bool preserveWalls = false)
+    private void AddScanToMap(IEnumerable<PointF> scan, Pose2D pose)
     {
         var c = Math.Cos(pose.Theta);
         var s = Math.Sin(pose.Theta);
         var originX = (int)Math.Round((pose.X - GridOriginX) / GridResolution);
         var originY = (int)Math.Round((pose.Y - GridOriginY) / GridResolution);
-        var observedFreeCells = new HashSet<int>();
-        var observedHitCells = new HashSet<int>();
         var newWalls = new List<(PointF Point, int X, int Y)>();
         foreach (var point in scan)
         {
@@ -490,17 +426,15 @@ internal sealed class SlamSimulator
             var worldY = pose.Y + s * point.X + c * point.Y;
             var x = (int)Math.Round((worldX - GridOriginX) / GridResolution);
             var y = (int)Math.Round((worldY - GridOriginY) / GridResolution);
-            AddLaserCells(originX, originY, x, y, observedFreeCells);
+            AddLaserCells(originX, originY, x, y);
             if (x < 0 || x >= GridWidth || y < 0 || y >= GridHeight)
             {
                 continue;
             }
 
             var index = y * GridWidth + x;
-            observedHitCells.Add(index);
-            // Sensor noise must not thicken walls that are already on a static map.
-            if (preserveWalls && _mapDistances[index] <= WallMergeDistance * WallMergeDistance + 1e-6 ||
-                !_mappedCells.Add(index))
+            // The map is static: existing walls are preserved and noise must not thicken them.
+            if (_mapDistances[index] <= WallMergeDistance * WallMergeDistance + 1e-6 || !_mappedCells.Add(index))
             {
                 continue;
             }
@@ -516,32 +450,9 @@ internal sealed class SlamSimulator
         {
             AddPointToDistanceField(wall.Point, wall.X, wall.Y);
         }
-
-        if (preserveWalls)
-        {
-            return;
-        }
-
-        foreach (var index in observedHitCells)
-        {
-            _clearPassCounts[index] = 0;
-        }
-
-        foreach (var index in observedFreeCells)
-        {
-            if (observedHitCells.Contains(index) || !_mappedCells.Contains(index))
-            {
-                continue;
-            }
-
-            if (++_clearPassCounts[index] >= ClearPassesToRemove)
-            {
-                RemoveMappedCell(index);
-            }
-        }
     }
 
-    private void AddLaserCells(int x, int y, int endX, int endY, HashSet<int> observedFreeCells)
+    private void AddLaserCells(int x, int y, int endX, int endY)
     {
         var dx = Math.Abs(endX - x);
         var dy = -Math.Abs(endY - y);
@@ -554,11 +465,6 @@ internal sealed class SlamSimulator
             if (x >= 0 && x < GridWidth && y >= 0 && y < GridHeight)
             {
                 var index = y * GridWidth + x;
-                if (_mappedCells.Contains(index))
-                {
-                    observedFreeCells.Add(index);
-                }
-
                 if (!_seenLaserCells[index])
                 {
                     _seenLaserCells[index] = true;
@@ -577,55 +483,6 @@ internal sealed class SlamSimulator
             {
                 error += dx;
                 y += stepY;
-            }
-        }
-    }
-
-    private void RemoveMappedCell(int index)
-    {
-        if (!_mappedCells.Remove(index))
-        {
-            return;
-        }
-
-        var centerX = index % GridWidth;
-        var centerY = index / GridWidth;
-        var point = new PointF(
-            (float)(GridOriginX + centerX * GridResolution),
-            (float)(GridOriginY + centerY * GridResolution));
-        _mapPoints.Remove(point);
-
-        var radius = (int)Math.Ceiling(MatchDistance / GridResolution);
-        for (var y = Math.Max(0, centerY - radius); y <= Math.Min(GridHeight - 1, centerY + radius); y++)
-        {
-            for (var x = Math.Max(0, centerX - radius); x <= Math.Min(GridWidth - 1, centerX + radius); x++)
-            {
-                var removedDx = GridOriginX + x * GridResolution - point.X;
-                var removedDy = GridOriginY + y * GridResolution - point.Y;
-                var removedDistance = removedDx * removedDx + removedDy * removedDy;
-                var indexToUpdate = y * GridWidth + x;
-                if (_mapDistances[indexToUpdate] + 1e-6 < removedDistance)
-                {
-                    continue;
-                }
-
-                var nearestDistance = MatchDistance * MatchDistance;
-                for (var nearbyY = Math.Max(0, y - radius); nearbyY <= Math.Min(GridHeight - 1, y + radius); nearbyY++)
-                {
-                    for (var nearbyX = Math.Max(0, x - radius); nearbyX <= Math.Min(GridWidth - 1, x + radius); nearbyX++)
-                    {
-                        if (!_mappedCells.Contains(nearbyY * GridWidth + nearbyX))
-                        {
-                            continue;
-                        }
-
-                        var dx = (nearbyX - x) * GridResolution;
-                        var dy = (nearbyY - y) * GridResolution;
-                        nearestDistance = Math.Min(nearestDistance, dx * dx + dy * dy);
-                    }
-                }
-
-                _mapDistances[indexToUpdate] = nearestDistance;
             }
         }
     }

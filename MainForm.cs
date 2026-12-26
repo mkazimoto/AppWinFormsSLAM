@@ -503,12 +503,12 @@ internal sealed class MainForm : Form
     {
         UpdatePoseLabel();
         _scanLabel.Text = $"Varreduras: {_simulator.ScanCount}   •   Mapa: {_simulator.MapPoints.Count:N0} pontos";
-        _qualityLabel.Text = _serialReceiver is not null
-            ? _simulator.IsAwaitingInitialAlignment
-                ? "Aguardando canto de 90°"
-                : _simulator.IsLocalizationLost
-                ? "Localização perdida: mapa preservado"
-                : "Sem odometria"
+        _qualityLabel.Text = _simulator.IsAwaitingInitialAlignment
+            ? "Aguardando canto de 90°"
+            : _simulator.IsLocalizationLost
+            ? "Localização perdida: mapa preservado"
+            : _serialReceiver is not null
+            ? "Sem odometria"
             : double.IsNaN(_simulator.LastMatchError)
             ? "Localizacao indisponivel: varredura vazia"
             : $"Erro de correspondencia: {_simulator.LastMatchError:F3} m²";

@@ -226,26 +226,23 @@ for (var i = 0; i < 15; i++)
 }
 Require(simulator.ScanCount == 17 && double.IsFinite(simulator.LastMatchError),
     "Repeated simulated scans must remain usable with the finer grid.");
-var removedPoint = simulator.MapPoints[simulator.MapPoints.Count / 2];
-var removedX = (int)Math.Round((removedPoint.X - SlamSimulator.GridOriginX) / SlamSimulator.GridResolution);
-var removedY = (int)Math.Round((removedPoint.Y - SlamSimulator.GridOriginY) / SlamSimulator.GridResolution);
-var removeCell = typeof(SlamSimulator).GetMethod("RemoveMappedCell", BindingFlags.Instance | BindingFlags.NonPublic)
-    ?? throw new Exception("Map cell removal is unavailable.");
-removeCell.Invoke(simulator, [removedY * SlamSimulator.GridWidth + removedX]);
-var distances = (double[])(typeof(SlamSimulator).GetField("_mapDistances", BindingFlags.Instance | BindingFlags.NonPublic)
-    ?.GetValue(simulator) ?? throw new Exception("Map distance field is unavailable."));
-for (var y = Math.Max(0, removedY - 22); y <= Math.Min(SlamSimulator.GridHeight - 1, removedY + 22); y += 3)
+simulator.LoadMap(SimulatedMap.TwoRooms);
+var preservedWalls = simulator.MapPoints.ToArray();
+var truePoseField = typeof(SlamSimulator).GetField("_truePose", BindingFlags.Instance | BindingFlags.NonPublic)
+    ?? throw new Exception("The simulated true pose is unavailable.");
+for (var i = 0; i < 100; i++)
 {
-    for (var x = Math.Max(0, removedX - 22); x <= Math.Min(SlamSimulator.GridWidth - 1, removedX + 22); x += 3)
-    {
-        var worldX = SlamSimulator.GridOriginX + x * SlamSimulator.GridResolution;
-        var worldY = SlamSimulator.GridOriginY + y * SlamSimulator.GridResolution;
-        var expectedDistance = simulator.MapPoints.Aggregate(0.55 * 0.55, (nearest, point) =>
-            Math.Min(nearest, Math.Pow(worldX - point.X, 2) + Math.Pow(worldY - point.Y, 2)));
-        Require(Math.Abs(distances[y * SlamSimulator.GridWidth + x] - expectedDistance) < 0.00001,
-            "Removing a wall cell must leave the distance field consistent with remaining walls.");
-    }
+    simulator.Step();
+    var truePose = (Pose2D)truePoseField.GetValue(simulator)!;
+    var headingError = Math.Abs(Math.Atan2(
+        Math.Sin(simulator.EstimatedPose.Theta - truePose.Theta),
+        Math.Cos(simulator.EstimatedPose.Theta - truePose.Theta)));
+    Require(!simulator.IsLocalizationLost && headingError < 1.5 * Math.PI / 180,
+        $"The simulator must localize the robot against the static map without rotating it: step {i}, " +
+        $"lost={simulator.IsLocalizationLost}, heading error={headingError * 180 / Math.PI:F2}°.");
 }
+Require(preservedWalls.All(simulator.MapPoints.Contains),
+    "The simulator must never remove walls already mapped.");
 
 var testDirectory = Path.Combine(Path.GetTempPath(), $"lidar-map-check-{Guid.NewGuid():N}");
 Directory.CreateDirectory(testDirectory);

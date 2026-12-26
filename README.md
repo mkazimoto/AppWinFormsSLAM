@@ -33,7 +33,7 @@ O projeto de firmware para ESP32 com o LIDAR LDS-01RR da Xiaomi está disponíve
 
 No modo USB, o mapeamento aguarda uma varredura que contenha duas paredes perpendiculares próximas. Esse canto define os eixos horizontal e vertical do mapa e a orientação inicial do robô na origem (0, 0). O referencial é girado 90° no sentido horário e depois invertido verticalmente, incluindo os feixes e a orientação do robô. As varreduras anteriores não são adicionadas ao mapa. A orientação é determinada apenas até uma ambiguidade de 90°; não há informação de norte absoluto.
 
-Depois disso o mapa é estático: paredes gravadas não giram, não se movem nem são apagadas. É a posição e a orientação do robô que se ajustam para encaixar cada varredura no mapa, procurando até 1 m em torno da última pose confiável e em qualquer ângulo. Somente varreduras com encaixe confiável acrescentam áreas novas. Quando menos de 60% das leituras coincidem com o mapa, ou quando posições diferentes explicam igualmente a varredura (por exemplo, apenas uma parede reta), a barra inferior mostra **Localização perdida: mapa preservado**, a varredura é ignorada e o robô permanece na última pose confiável.
+Depois disso o mapa é estático: paredes gravadas não giram, não se movem nem são apagadas. É a posição e a orientação do robô que se ajustam para encaixar cada varredura no mapa, procurando até 1 m em torno da última pose confiável e em qualquer ângulo. Somente varreduras com encaixe confiável acrescentam áreas novas. Quando menos de 60% das leituras coincidem com o mapa, ou quando posições diferentes explicam igualmente a varredura (por exemplo, apenas uma parede reta), a barra inferior mostra **Localização perdida: mapa preservado**, a varredura é ignorada e o robô permanece na última pose confiável. As mesmas regras valem para o simulador de demonstração.
 
 O ESP32 envia somente leituras do LIDAR, sem odometria ou pose. Em salas simétricas, giros ou deslocamentos grandes podem ser confundidos com a posição espelhada; se o robô se afastar mais de 1 m enquanto a localização estiver perdida, é preciso trazê-lo de volta. Objetos móveis que entrarem no mapa permanecem até a reconexão do USB. Os dados USB não são salvos como mapas concluídos.
 
@@ -53,7 +53,7 @@ A barra inferior mostra a pose estimada (X e Y em metros e orientação em graus
 
 ## Funcionamento e limitações
 
-O simulador gera até 180 retornos por varredura, adiciona ruído às leituras e à odometria e estima a pose por correspondência da varredura com o mapa construído até então. O mapa usa células de 2,5 cm e registra os pontos ocupados e as células atravessadas pelos feixes, atualizando ambos conforme o robô se move. Mapas salvos na grade anterior de 5 cm continuam disponíveis, sem ganho de detalhe nas medições antigas.
+O simulador gera até 180 retornos por varredura, adiciona ruído às leituras e à odometria e estima a pose por correspondência da varredura com o mapa construído até então, usando as mesmas regras de mapa estático do modo USB. O mapa usa células de 2,5 cm e registra os pontos ocupados e as células atravessadas pelos feixes para exibir o histórico, sem apagar paredes já mapeadas. Mapas salvos na grade anterior de 5 cm continuam disponíveis, sem ganho de detalhe nas medições antigas.
 
 A posição e a orientação exibidas são interpoladas entre as estimativas para suavizar a animação, sem alterar a frequência das varreduras.
 
@@ -66,5 +66,5 @@ O aplicativo pode receber varreduras de um ESP32 via USB serial, mas não implem
 - [Esp32LidarSerialReceiver.cs](Esp32LidarSerialReceiver.cs): leitura serial USB e montagem de varreduras CSV do ESP32.
 - [MapCanvas.cs](MapCanvas.cs): desenho do mapa, dos feixes e do robô.
 - [SlamSimulator.cs](SlamSimulator.cs): ambiente, movimento, leituras sintéticas e estimativa de pose.
-- [ScanLocalizer.cs](ScanLocalizer.cs): localização do robô no mapa estático no modo USB.
+- [ScanLocalizer.cs](ScanLocalizer.cs): localização do robô no mapa estático.
 - [MapStorage.cs](MapStorage.cs): persistência e validação dos mapas concluídos.
