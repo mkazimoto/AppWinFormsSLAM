@@ -221,7 +221,7 @@ internal sealed class SlamSimulator
         }
         else
         {
-            var match = MatchScan(CurrentScan, EstimatedPose, Math.PI, 0.025);
+            var match = MatchExternalScan(CurrentScan);
             EstimatedPose = match.Pose;
             LastMatchError = match.Error;
         }
@@ -318,6 +318,34 @@ internal sealed class SlamSimulator
             pose.X + c * relative.X - s * relative.Y,
             pose.Y + s * relative.X + c * relative.Y,
             WrapAngle(pose.Theta + relative.Theta));
+    }
+
+    private (Pose2D Pose, double Error) MatchExternalScan(IReadOnlyList<PointF> scan)
+    {
+        if (!InitialWallAlignment.TryFindRotation(scan, out var rotation))
+        {
+            return MatchScan(scan, EstimatedPose, Math.PI, 0.025);
+        }
+
+        var bestPose = EstimatedPose;
+        var bestError = double.PositiveInfinity;
+        var bestAngleDifference = double.PositiveInfinity;
+        for (var quadrant = 0; quadrant < 4; quadrant++)
+        {
+            var angle = WrapAngle(rotation + quadrant * Math.PI / 2);
+            var prediction = EstimatedPose with { Theta = angle };
+            var match = MatchScan(scan, prediction, 0);
+            var angleDifference = Math.Abs(WrapAngle(angle - EstimatedPose.Theta));
+            if (match.Error < bestError - 1e-9 ||
+                (Math.Abs(match.Error - bestError) <= 1e-9 && angleDifference < bestAngleDifference))
+            {
+                bestPose = match.Pose;
+                bestError = match.Error;
+                bestAngleDifference = angleDifference;
+            }
+        }
+
+        return (bestPose, bestError);
     }
 
     private (Pose2D Pose, double Error) MatchScan(

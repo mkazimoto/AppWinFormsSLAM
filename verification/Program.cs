@@ -93,6 +93,27 @@ simulator.AddExternalScan(RoomScan(27 * Math.PI / 180));
 Require(simulator.ScanCount == 2 && double.IsFinite(simulator.LastMatchError) &&
     Math.Abs(simulator.EstimatedPose.Theta - 63 * Math.PI / 180) < 2 * Math.PI / 180,
     "Subsequent scans must retain the initialized frame.");
+var scanCount = simulator.ScanCount;
+foreach (var heading in new[] { 28.2, 31.7, 37.2, 48.8, 61.2, 88.6, 105.0 })
+{
+    simulator.AddExternalScan(RoomScan(heading * Math.PI / 180));
+    var expected = (90 - heading) * Math.PI / 180;
+    var difference = Math.Atan2(Math.Sin(simulator.EstimatedPose.Theta - expected),
+        Math.Cos(simulator.EstimatedPose.Theta - expected));
+    Require(Math.Abs(difference) < Math.PI / 180,
+        $"Heading {heading}° must remain aligned, got {simulator.EstimatedPose.Theta * 180 / Math.PI:F2}°.");
+}
+Require(simulator.ScanCount == scanCount + 7 &&
+    simulator.MapPoints.Count(point => Math.Abs(point.X - 1.5) < 0.1 ||
+        Math.Abs(point.X + 2.5) < 0.1 || Math.Abs(point.Y - 2) < 0.1 ||
+        Math.Abs(point.Y + 4) < 0.1) > simulator.MapPoints.Count * 0.9,
+    "Successive rotated scans must not tilt the mapped walls.");
+var partialScan = RoomScan(105 * Math.PI / 180).Take(20).ToArray();
+Require(!InitialWallAlignment.TryFindRotation(partialScan, out _),
+    "The partial scan must not contain a detectable corner.");
+simulator.AddExternalScan(partialScan);
+Require(simulator.ScanCount == scanCount + 8 && double.IsFinite(simulator.LastMatchError),
+    "Mapping must continue when a scan does not contain a corner.");
 simulator.BeginExternalMapping();
 Require(simulator.IsAwaitingInitialAlignment && simulator.ScanCount == 0 && simulator.MapPoints.Count == 0,
     "Starting a new USB mapping session must reset the alignment.");
