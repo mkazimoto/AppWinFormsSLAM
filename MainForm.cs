@@ -1,12 +1,16 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 
 namespace LidarSlamDemo;
 
 internal sealed class MainForm : Form
 {
+    private const string DefaultBaudRate = "115200";
+    private static readonly string[] SupportedBaudRates = [DefaultBaudRate, "230400", "460800", "921600"];
     private readonly SlamSimulator _simulator = new();
     private readonly MapStorage _storage;
+    private readonly SerialSettingsStorage _serialSettingsStorage;
     private readonly MapCanvas _mapCanvas = new();
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 120 };
     private readonly System.Windows.Forms.Timer _animationTimer = new() { Interval = 16 };
@@ -28,15 +32,23 @@ internal sealed class MainForm : Form
     private Pose2D _animationTarget;
     private bool _completionPending;
     private bool _changingMapSelection;
+    private SerialSettings? _serialSettings;
 
     public MainForm()
-        : this(new MapStorage())
+        : this(new MapStorage(), new SerialSettingsStorage())
     {
     }
 
     internal MainForm(MapStorage storage)
+        : this(storage, new SerialSettingsStorage())
+    {
+    }
+
+    internal MainForm(MapStorage storage, SerialSettingsStorage serialSettingsStorage)
     {
         _storage = storage;
+        _serialSettingsStorage = serialSettingsStorage;
+        _serialSettings = _serialSettingsStorage.Load();
         Text = "LDS-01RR | Mapeamento SLAM 2D";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(900, 620);
@@ -68,14 +80,17 @@ internal sealed class MainForm : Form
 
     private Control CreateToolbar()
     {
-        var toolbar = new FlowLayoutPanel
+        var toolbar = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 112,
-            Padding = new Padding(12, 9, 12, 7),
+            Height = 172,
+            Padding = new Padding(12, 6, 12, 6),
             BackColor = Color.FromArgb(31, 41, 53),
-            WrapContents = true
+            ColumnCount = 1,
+            RowCount = 2
         };
+        toolbar.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+        toolbar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
         _runButton.Text = "Iniciar";
         _runButton.Width = 100;
@@ -184,8 +199,12 @@ internal sealed class MainForm : Form
         };
         _baudSelector.DropDownStyle = ComboBoxStyle.DropDownList;
         _baudSelector.Width = 90;
-        _baudSelector.Items.AddRange(["115200", "230400", "460800", "921600"]);
-        _baudSelector.SelectedItem = "115200";
+        _baudSelector.Items.AddRange(SupportedBaudRates);
+        var preferredBaudRate = _serialSettings?.BaudRate.ToString(CultureInfo.InvariantCulture);
+        _baudSelector.SelectedItem = preferredBaudRate is not null &&
+            _baudSelector.Items.Contains(preferredBaudRate)
+            ? preferredBaudRate
+            : DefaultBaudRate;
         _baudSelector.Margin = new Padding(0, 5, 0, 0);
 
         _usbButton.Text = "Conectar ESP32 via USB";
@@ -197,22 +216,101 @@ internal sealed class MainForm : Form
         _usbButton.FlatAppearance.BorderSize = 0;
         _usbButton.Click += (_, _) => ToggleUsbConnection();
 
-        toolbar.Controls.Add(_runButton);
-        toolbar.Controls.Add(resetButton);
-        toolbar.Controls.Add(zoomLabel);
-        toolbar.Controls.Add(zoomOutButton);
-        toolbar.Controls.Add(zoomInButton);
-        toolbar.Controls.Add(title);
-        toolbar.Controls.Add(mapLabel);
-        toolbar.Controls.Add(_mapSelector);
-        toolbar.Controls.Add(sensorInfo);
-        toolbar.Controls.Add(portLabel);
-        toolbar.Controls.Add(_portSelector);
-        toolbar.Controls.Add(baudLabel);
-        toolbar.Controls.Add(_baudSelector);
-        toolbar.Controls.Add(_usbButton);
+        var header = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            WrapContents = false,
+            BackColor = toolbar.BackColor,
+            Margin = new Padding(0)
+        };
+        header.Controls.Add(title);
+        header.Controls.Add(sensorInfo);
+
+        var simulationGroup = CreateControlGroup("Simulação");
+        var simulationControls = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = simulationGroup.BackColor,
+            Padding = new Padding(2, 0, 2, 0)
+        };
+        simulationControls.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        simulationControls.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        var simulationActions = CreateControlRow();
+        simulationActions.Controls.Add(_runButton);
+        simulationActions.Controls.Add(resetButton);
+        simulationActions.Controls.Add(zoomLabel);
+        simulationActions.Controls.Add(zoomOutButton);
+        simulationActions.Controls.Add(zoomInButton);
+        var mapControls = CreateControlRow();
+        mapControls.Controls.Add(mapLabel);
+        mapControls.Controls.Add(_mapSelector);
+        simulationControls.Controls.Add(simulationActions, 0, 0);
+        simulationControls.Controls.Add(mapControls, 0, 1);
+        simulationGroup.Controls.Add(simulationControls);
+
+        var esp32Group = CreateControlGroup("ESP32");
+        var esp32Controls = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = esp32Group.BackColor,
+            Padding = new Padding(2, 0, 2, 0)
+        };
+        esp32Controls.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        esp32Controls.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        var serialSettings = CreateControlRow();
+        serialSettings.Controls.Add(portLabel);
+        serialSettings.Controls.Add(_portSelector);
+        serialSettings.Controls.Add(baudLabel);
+        serialSettings.Controls.Add(_baudSelector);
+        var serialActions = CreateControlRow();
+        serialActions.Controls.Add(_usbButton);
+        esp32Controls.Controls.Add(serialSettings, 0, 0);
+        esp32Controls.Controls.Add(serialActions, 0, 1);
+        esp32Group.Controls.Add(esp32Controls);
+
+        var groups = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = toolbar.BackColor,
+            Margin = new Padding(0)
+        };
+        groups.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
+        groups.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
+        groups.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        groups.Controls.Add(simulationGroup, 0, 0);
+        groups.Controls.Add(esp32Group, 1, 0);
+
+        toolbar.Controls.Add(header, 0, 0);
+        toolbar.Controls.Add(groups, 0, 1);
         return toolbar;
     }
+
+    private static GroupBox CreateControlGroup(string text) =>
+        new()
+        {
+            Text = text,
+            Dock = DockStyle.Fill,
+            ForeColor = Color.FromArgb(197, 210, 222),
+            BackColor = Color.FromArgb(31, 41, 53),
+            Margin = new Padding(4, 0, 4, 0),
+            Padding = new Padding(6)
+        };
+
+    private static FlowLayoutPanel CreateControlRow() =>
+        new()
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Color.FromArgb(31, 41, 53),
+            Margin = new Padding(0)
+        };
 
     private Control CreateStatusBar()
     {
@@ -517,7 +615,7 @@ internal sealed class MainForm : Form
 
     private void RefreshSerialPorts()
     {
-        var selectedPort = _portSelector.SelectedItem as string;
+        var selectedPort = _portSelector.SelectedItem as string ?? _serialSettings?.PortName;
         var ports = System.IO.Ports.SerialPort.GetPortNames()
             .OrderBy(port => port, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -580,6 +678,22 @@ internal sealed class MainForm : Form
         _usbButton.BackColor = Color.FromArgb(165, 111, 53);
         _inputStatusLabel.Text = $"USB: {port} conectado; aguardando varredura";
         RefreshView();
+        SaveSerialSettings(port, baudRate);
+    }
+
+    private void SaveSerialSettings(string port, int baudRate)
+    {
+        var settings = new SerialSettings(port, baudRate);
+        try
+        {
+            _serialSettingsStorage.Save(settings);
+            _serialSettings = settings;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            MessageBox.Show(this, $"Conectado, mas não foi possível salvar a última porta e a velocidade.\n\n{ex.Message}",
+                "Entrada LIDAR", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private void DisconnectUsb(bool resetSimulation)

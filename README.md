@@ -25,7 +25,7 @@ O comando restaura as dependências necessárias, compila e abre a aplicação.
 - **Pausar / Continuar**: pausa ou retoma a simulação.
 - **Reiniciar**: apaga o arquivo salvo do ambiente selecionado e reinicia a posição, a rota e o mapa com uma nova varredura inicial.
 - **Mapa**: seleciona um dos ambientes de exemplo. Ao trocar de ambiente, a simulação para e o mapa concluído salvo desse ambiente é restaurado, se existir. Um mapeamento incompleto é descartado.
-- **USB/COM, Baud e Conectar USB**: seleciona a porta serial do ESP32 e a velocidade de comunicação. Ao conectar, a leitura do simulador é interrompida e cada varredura recebida é adicionada ao mapa. Desconectar retorna ao simulador e reinicia o mapa de demonstração.
+- **USB/COM, Baud e Conectar USB**: seleciona a porta serial do ESP32 e a velocidade de comunicação. Ao conectar, a leitura do simulador é interrompida e cada varredura recebida é adicionada ao mapa. A porta e a velocidade usadas em uma conexão bem-sucedida são salvas em `%LOCALAPPDATA%\LidarSlamDemo\serial-settings.json` e restauradas na próxima abertura; se a porta salva não estiver disponível, a primeira porta encontrada é selecionada. Desconectar retorna ao simulador e reinicia o mapa de demonstração.
 
 Para receber os dados do LDS-01RR, conecte o ESP32 ao computador por USB e configure o firmware para enviar uma amostra por linha no formato CSV `angulo_graus,distancia_mm`, terminada em `\n`. Exemplo: `0,850` representa um retorno a 850 mm no ângulo 0°. O ângulo deve estar entre 0° e 360°, medido no sentido anti-horário a partir da frente do sensor; a passagem entre os extremos do ângulo fecha uma varredura. Configure a mesma velocidade serial no firmware e no aplicativo (o padrão é 115200 baud). O firmware do ESP32 deve decodificar o sinal do LDS-01RR; o aplicativo recebe o CSV serial, não o protocolo elétrico/binário nativo do sensor.
 
@@ -69,3 +69,4 @@ O aplicativo pode receber varreduras de um ESP32 via USB serial, mas não implem
 - [SlamSimulator.cs](SlamSimulator.cs): ambiente, movimento, leituras sintéticas e estimativa de pose.
 - [ScanLocalizer.cs](ScanLocalizer.cs): localização do robô no mapa estático.
 - [MapStorage.cs](MapStorage.cs): persistência e validação dos mapas concluídos.
+- [SerialSettingsStorage.cs](SerialSettingsStorage.cs): persistência da última porta USB/COM e velocidade serial.
