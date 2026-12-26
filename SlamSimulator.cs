@@ -8,11 +8,11 @@ internal sealed class SlamSimulator
     private const double MaxRange = 6.5;
     private const double MatchDistance = 0.55;
     private const int ClearPassesToRemove = 3;
-    internal const double GridResolution = 0.05;
+    internal const double GridResolution = 0.025;
     internal const double GridOriginX = -7;
     internal const double GridOriginY = -6;
-    internal const int GridWidth = 281;
-    internal const int GridHeight = 241;
+    internal const int GridWidth = 561;
+    internal const int GridHeight = 481;
     private const double StepDistance = 0.045;
     private const double TurnAngle = 0.09;
 
@@ -593,6 +593,15 @@ internal sealed class SlamSimulator
         {
             for (var x = Math.Max(0, centerX - radius); x <= Math.Min(GridWidth - 1, centerX + radius); x++)
             {
+                var removedDx = GridOriginX + x * GridResolution - point.X;
+                var removedDy = GridOriginY + y * GridResolution - point.Y;
+                var removedDistance = removedDx * removedDx + removedDy * removedDy;
+                var indexToUpdate = y * GridWidth + x;
+                if (_mapDistances[indexToUpdate] + 1e-6 < removedDistance)
+                {
+                    continue;
+                }
+
                 var nearestDistance = MatchDistance * MatchDistance;
                 for (var nearbyY = Math.Max(0, y - radius); nearbyY <= Math.Min(GridHeight - 1, y + radius); nearbyY++)
                 {
@@ -609,7 +618,7 @@ internal sealed class SlamSimulator
                     }
                 }
 
-                _mapDistances[y * GridWidth + x] = nearestDistance;
+                _mapDistances[indexToUpdate] = nearestDistance;
             }
         }
     }

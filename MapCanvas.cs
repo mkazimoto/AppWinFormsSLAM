@@ -175,8 +175,8 @@ internal sealed class MapCanvas : Control
     {
         using var outlineBrush = new SolidBrush(Color.FromArgb(14, 20, 26));
         using var pointBrush = new SolidBrush(Color.Black);
-        var cellSize = Math.Max(3f, scale * 0.05f);
-        var outlineSize = Math.Max(cellSize + 2f, scale * 0.085f);
+        var cellSize = Math.Max(2f, scale * (float)SlamSimulator.GridResolution);
+        var outlineSize = Math.Max(cellSize + 1f, scale * (float)SlamSimulator.GridResolution * 1.7f);
         foreach (var point in MapPoints)
         {
             var screen = ToScreen(point.X, point.Y, center, scale);

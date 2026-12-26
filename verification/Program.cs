@@ -1,4 +1,6 @@
 using System.Drawing;
+using System.Reflection;
+using System.Text.Json;
 using LidarSlamDemo;
 
 static PointF Rotate(double x, double y, double angle) =>
@@ -115,6 +117,20 @@ simulator.AddExternalScan(partialScan);
 Require(simulator.ScanCount == scanCount + 8 && double.IsFinite(simulator.LastMatchError),
     "Mapping must continue when a scan does not contain a corner.");
 simulator.BeginExternalMapping();
+var detailedScan = Corner(0).Concat(new[] { new PointF(3, 2), new PointF(3.025f, 2) }).ToArray();
+simulator.AddExternalScan(detailedScan);
+var detailCells = simulator.CurrentScan.TakeLast(2).Select(point =>
+{
+    var theta = simulator.EstimatedPose.Theta;
+    var x = Math.Cos(theta) * point.X - Math.Sin(theta) * point.Y;
+    var y = Math.Sin(theta) * point.X + Math.Cos(theta) * point.Y;
+    return new PointF(
+        (float)(SlamSimulator.GridOriginX + Math.Round((x - SlamSimulator.GridOriginX) / SlamSimulator.GridResolution) * SlamSimulator.GridResolution),
+        (float)(SlamSimulator.GridOriginY + Math.Round((y - SlamSimulator.GridOriginY) / SlamSimulator.GridResolution) * SlamSimulator.GridResolution));
+}).ToArray();
+Require(detailCells[0] != detailCells[1] && detailCells.All(simulator.MapPoints.Contains),
+    "Measurements 2.5 cm apart must occupy distinct map cells.");
+simulator.BeginExternalMapping();
 Require(simulator.IsAwaitingInitialAlignment && simulator.ScanCount == 0 && simulator.MapPoints.Count == 0,
     "Starting a new USB mapping session must reset the alignment.");
 simulator.Reset();
@@ -125,6 +141,85 @@ foreach (var map in Enum.GetValues<SimulatedMap>())
     simulator.Step();
     Require(simulator.ScanCount == 2 && simulator.MapPoints.Count > 0 && !simulator.IsAwaitingInitialAlignment,
         $"Simulation mapping must continue normally for {map}.");
+}
+for (var i = 0; i < 15; i++)
+{
+    simulator.Step();
+}
+Require(simulator.ScanCount == 17 && double.IsFinite(simulator.LastMatchError),
+    "Repeated simulated scans must remain usable with the finer grid.");
+var removedPoint = simulator.MapPoints[simulator.MapPoints.Count / 2];
+var removedX = (int)Math.Round((removedPoint.X - SlamSimulator.GridOriginX) / SlamSimulator.GridResolution);
+var removedY = (int)Math.Round((removedPoint.Y - SlamSimulator.GridOriginY) / SlamSimulator.GridResolution);
+var removeCell = typeof(SlamSimulator).GetMethod("RemoveMappedCell", BindingFlags.Instance | BindingFlags.NonPublic)
+    ?? throw new Exception("Map cell removal is unavailable.");
+removeCell.Invoke(simulator, [removedY * SlamSimulator.GridWidth + removedX]);
+var distances = (double[])(typeof(SlamSimulator).GetField("_mapDistances", BindingFlags.Instance | BindingFlags.NonPublic)
+    ?.GetValue(simulator) ?? throw new Exception("Map distance field is unavailable."));
+for (var y = Math.Max(0, removedY - 22); y <= Math.Min(SlamSimulator.GridHeight - 1, removedY + 22); y += 3)
+{
+    for (var x = Math.Max(0, removedX - 22); x <= Math.Min(SlamSimulator.GridWidth - 1, removedX + 22); x += 3)
+    {
+        var worldX = SlamSimulator.GridOriginX + x * SlamSimulator.GridResolution;
+        var worldY = SlamSimulator.GridOriginY + y * SlamSimulator.GridResolution;
+        var expectedDistance = simulator.MapPoints.Aggregate(0.55 * 0.55, (nearest, point) =>
+            Math.Min(nearest, Math.Pow(worldX - point.X, 2) + Math.Pow(worldY - point.Y, 2)));
+        Require(Math.Abs(distances[y * SlamSimulator.GridWidth + x] - expectedDistance) < 0.00001,
+            "Removing a wall cell must leave the distance field consistent with remaining walls.");
+    }
+}
+
+var testDirectory = Path.Combine(Path.GetTempPath(), $"lidar-map-check-{Guid.NewGuid():N}");
+Directory.CreateDirectory(testDirectory);
+try
+{
+    const int oldWidth = 281;
+    var oldCells = new[] { 0, oldWidth - 1, 120 * oldWidth + 140, 240 * oldWidth, 241 * oldWidth - 1 };
+    var legacyMap = new SavedMap
+    {
+        Version = 1,
+        Environment = SimulatedMap.TwoRooms,
+        Pose = new Pose2D(0, 0, 0),
+        WallCells = oldCells,
+        LaserCells = oldCells,
+        Scan = [],
+        ScanCount = 1,
+        MatchError = null
+    };
+    var path = Path.Combine(testDirectory, "dois-comodos.json");
+    File.WriteAllText(path, JsonSerializer.Serialize(legacyMap));
+    var storage = new MapStorage(testDirectory);
+    var upgraded = storage.Load(SimulatedMap.TwoRooms)
+        ?? throw new Exception("The legacy map was not loaded.");
+    var expectedWalls = oldCells.Select(index =>
+        index / oldWidth * 2 * SlamSimulator.GridWidth + index % oldWidth * 2).ToArray();
+    Require(upgraded.Version == MapStorage.CurrentVersion && upgraded.WallCells.SequenceEqual(expectedWalls),
+        "Legacy wall cells must retain their coordinates.");
+    Require(upgraded.LaserCells.Length == 13 && upgraded.LaserCells.Distinct().Count() == 13 &&
+        upgraded.LaserCells.All(index => index >= 0 && index < SlamSimulator.GridWidth * SlamSimulator.GridHeight) &&
+        expectedWalls.All(upgraded.LaserCells.Contains),
+        "Legacy free cells must cover the original area, including at the grid edges.");
+    simulator.LoadMap(SimulatedMap.TwoRooms);
+    simulator.RestoreMap(upgraded);
+    Require(simulator.MapPoints.Any(point => Math.Abs(point.X) < 0.001 && Math.Abs(point.Y) < 0.001),
+        "Restored legacy walls must remain in their original positions.");
+    storage.Save(upgraded);
+    var reloaded = storage.Load(SimulatedMap.TwoRooms);
+    Require(reloaded is not null && reloaded.WallCells.SequenceEqual(upgraded.WallCells) &&
+        reloaded.LaserCells.SequenceEqual(upgraded.LaserCells), "Upgraded maps must survive saving and reloading.");
+    File.WriteAllText(path, JsonSerializer.Serialize(legacyMap with { WallCells = [oldWidth * 241] }));
+    try
+    {
+        storage.Load(SimulatedMap.TwoRooms);
+        throw new Exception("Out-of-range legacy cells must be rejected.");
+    }
+    catch (InvalidDataException)
+    {
+    }
+}
+finally
+{
+    Directory.Delete(testDirectory, recursive: true);
 }
 
 Console.WriteLine("Initial alignment checks passed.");

@@ -47,7 +47,7 @@ A barra inferior mostra a pose estimada (X e Y em metros e orientação em graus
 
 ## Funcionamento e limitações
 
-O simulador gera até 180 retornos por varredura, adiciona ruído às leituras e à odometria e estima a pose por correspondência da varredura com o mapa construído até então. O mapa registra os pontos ocupados e as células atravessadas pelos feixes, atualizando ambos conforme o robô se move.
+O simulador gera até 180 retornos por varredura, adiciona ruído às leituras e à odometria e estima a pose por correspondência da varredura com o mapa construído até então. O mapa usa células de 2,5 cm e registra os pontos ocupados e as células atravessadas pelos feixes, atualizando ambos conforme o robô se move. Mapas salvos na grade anterior de 5 cm continuam disponíveis, sem ganho de detalhe nas medições antigas.
 
 A posição e a orientação exibidas são interpoladas entre as estimativas para suavizar a animação, sem alterar a frequência das varreduras.
 
