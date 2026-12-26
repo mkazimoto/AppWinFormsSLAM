@@ -426,4 +426,160 @@ finally
     Directory.Delete(testDirectory, recursive: true);
 }
 
+// Autonomous navigation: wire protocol and closed-loop driving of a virtual robot.
+foreach (var (command, wire) in new[]
+{
+    (RobotCommand.Forward, "FRENTE"),
+    (RobotCommand.TurnLeft, "ESQUERDA"),
+    (RobotCommand.TurnRight, "DIREITA"),
+    (RobotCommand.Back, "VOLTAR")
+})
+{
+    Require(RobotCommandProtocol.ToWire(command) == wire, $"Command {command} must be sent as {wire}.");
+}
+
+static PointF[] AutonomousRoomScan(double x, double y, double heading)
+{
+    (double X1, double Y1, double X2, double Y2)[] walls =
+    [
+        (-2.6, -2.1, 2.6, -2.1),
+        (2.6, -2.1, 2.6, 2.1),
+        (2.6, 2.1, -2.6, 2.1),
+        (-2.6, 2.1, -2.6, -2.1),
+        (-0.45, -0.7, 0.45, -0.7),
+        (0.45, -0.7, 0.45, 0.7),
+        (0.45, 0.7, -0.45, 0.7),
+        (-0.45, 0.7, -0.45, -0.7)
+    ];
+    var points = new List<PointF>(360);
+    for (var degrees = 0; degrees < 360; degrees++)
+    {
+        var local = degrees * Math.PI / 180;
+        var dx = Math.Cos(local + heading);
+        var dy = Math.Sin(local + heading);
+        var nearest = 6.5;
+        foreach (var wall in walls)
+        {
+            var segmentX = wall.X2 - wall.X1;
+            var segmentY = wall.Y2 - wall.Y1;
+            var offsetX = wall.X1 - x;
+            var offsetY = wall.Y1 - y;
+            var denominator = dx * segmentY - dy * segmentX;
+            if (Math.Abs(denominator) < 1e-9)
+            {
+                continue;
+            }
+
+            var rayDistance = (offsetX * segmentY - offsetY * segmentX) / denominator;
+            var segmentPosition = (offsetX * dy - offsetY * dx) / denominator;
+            if (rayDistance >= 0.08 && segmentPosition >= 0 && segmentPosition <= 1 && rayDistance < nearest)
+            {
+                nearest = rayDistance;
+            }
+        }
+
+        if (nearest < 6.5)
+        {
+            points.Add(new PointF((float)(nearest * Math.Cos(local)), (float)(nearest * Math.Sin(local))));
+        }
+    }
+
+    return points.ToArray();
+}
+
+const double robotStep = 0.12;
+const double robotTurn = 15 * Math.PI / 180;
+const double robotStartX = 1.1;
+const double robotStartY = -0.9;
+var robotX = robotStartX;
+var robotY = robotStartY;
+var robotHeading = 0d;
+var navigationSimulator = new SlamSimulator();
+navigationSimulator.BeginExternalMapping();
+var navigator = new AutonomousNavigator();
+navigator.Start();
+var issuedCommands = new List<RobotCommand>();
+var decisions = 0;
+while (navigator.IsActive && decisions < 2500)
+{
+    var scan = AutonomousRoomScan(robotX, robotY, robotHeading);
+    navigationSimulator.AddExternalScan(scan);
+    var command = navigator.Update(new NavigationInput(
+        navigationSimulator.EstimatedPose,
+        navigationSimulator.CurrentScan,
+        navigationSimulator.MapPoints,
+        navigationSimulator.LaserCells,
+        navigationSimulator.IsAwaitingInitialAlignment,
+        navigationSimulator.IsLocalizationLost));
+    if (command is RobotCommand robotCommand)
+    {
+        issuedCommands.Add(robotCommand);
+        switch (robotCommand)
+        {
+            case RobotCommand.Forward:
+                robotX += Math.Cos(robotHeading) * robotStep;
+                robotY += Math.Sin(robotHeading) * robotStep;
+                break;
+            case RobotCommand.Back:
+                robotX -= Math.Cos(robotHeading) * robotStep;
+                robotY -= Math.Sin(robotHeading) * robotStep;
+                break;
+            case RobotCommand.TurnLeft:
+                robotHeading += robotTurn;
+                break;
+            case RobotCommand.TurnRight:
+                robotHeading -= robotTurn;
+                break;
+        }
+
+        Require(Math.Sqrt(Math.Pow(robotX - robotStartX, 2) + Math.Pow(robotY - robotStartY, 2)) < 5,
+            "The virtual robot must stay inside the room.");
+        Require(robotX > -2.5 && robotX < 2.5 && robotY > -2.0 && robotY < 2.0,
+            $"The robot must keep clear of the outer walls, got ({robotX:F2}, {robotY:F2}) after {issuedCommands.Count} commands.");
+        Require(robotX < -0.55 || robotX > 0.55 || robotY < -0.8 || robotY > 0.8,
+            $"The robot must keep clear of the central obstacle, got ({robotX:F2}, {robotY:F2}) after {issuedCommands.Count} commands.");
+    }
+
+    decisions++;
+}
+
+Require(navigator.Phase == NavigationPhase.Completed,
+    $"Autonomous navigation must map the room and return to the origin, ended as {navigator.Phase} " +
+    $"('{navigator.Status}') after {issuedCommands.Count} commands.");
+var returnedDistance = Math.Sqrt(Math.Pow(robotX - robotStartX, 2) + Math.Pow(robotY - robotStartY, 2));
+Require(returnedDistance <= 0.35,
+    $"The robot must return to the point of origin, distance was {returnedDistance:F2} m.");
+Require(issuedCommands.Count(command => command == RobotCommand.Forward) > 20,
+    "Autonomous navigation must drive the robot around the room.");
+Require(issuedCommands.Contains(RobotCommand.TurnLeft) && issuedCommands.Contains(RobotCommand.TurnRight),
+    "Autonomous navigation must turn to both sides while exploring.");
+Require(navigationSimulator.LaserCells.Count > 10000,
+    $"Autonomous navigation must map the room, only {navigationSimulator.LaserCells.Count} free cells were seen.");
+
+// A robot that never moves must fall back to VOLTAR and then be aborted instead of looping forever.
+var stalledSimulator = new SlamSimulator();
+stalledSimulator.BeginExternalMapping();
+stalledSimulator.AddExternalScan(AutonomousRoomScan(robotStartX, robotStartY, 0));
+var stalledNavigator = new AutonomousNavigator();
+stalledNavigator.Start();
+var stalledCommands = new List<RobotCommand>();
+for (var i = 0; i < 60 && stalledNavigator.IsActive; i++)
+{
+    var command = stalledNavigator.Update(new NavigationInput(
+        stalledSimulator.EstimatedPose,
+        stalledSimulator.CurrentScan,
+        stalledSimulator.MapPoints,
+        stalledSimulator.LaserCells,
+        stalledSimulator.IsAwaitingInitialAlignment,
+        stalledSimulator.IsLocalizationLost));
+    if (command is RobotCommand stalledCommand)
+    {
+        stalledCommands.Add(stalledCommand);
+    }
+}
+
+Require(stalledCommands.Contains(RobotCommand.Back) && stalledNavigator.Phase == NavigationPhase.Aborted,
+    $"A robot that does not answer must trigger VOLTAR and abort, phase {stalledNavigator.Phase}.");
+
 Console.WriteLine("Initial alignment checks passed.");
+

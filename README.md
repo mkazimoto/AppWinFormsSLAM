@@ -26,8 +26,12 @@ O comando restaura as dependências necessárias, compila e abre a aplicação.
 - **Reiniciar**: apaga o arquivo salvo do ambiente selecionado e reinicia a posição, a rota e o mapa com uma nova varredura inicial.
 - **Mapa**: seleciona um dos ambientes de exemplo. Ao trocar de ambiente, a simulação para e o mapa concluído salvo desse ambiente é restaurado, se existir. Um mapeamento incompleto é descartado.
 - **USB/COM, Baud e Conectar USB**: seleciona a porta serial do ESP32 e a velocidade de comunicação. Ao conectar, a leitura do simulador é interrompida e cada varredura recebida é adicionada ao mapa. A porta e a velocidade usadas em uma conexão bem-sucedida são salvas em `%LOCALAPPDATA%\LidarSlamDemo\serial-settings.json` e restauradas na próxima abertura; se a porta salva não estiver disponível, a primeira porta encontrada é selecionada. Desconectar retorna ao simulador e reinicia o mapa de demonstração.
+- **Navegação autônoma**: com o ESP32 conectado, inicia o mapeamento autônomo. O aplicativo decide e envia um comando por vez, usando as varreduras para explorar as áreas ainda não observadas do mapa e, quando não há mais fronteira alcançável, seguir pelo espaço livre já mapeado de volta ao ponto de origem (0, 0), onde a orientação inicial foi determinada. A navegação pausa enquanto a localização estiver perdida e é interrompida se a localização não voltar, se o robô não responder aos comandos ou se não houver rota livre até a origem.
+- **Frente, Girar para Esquerda, Girar para Direita e Voltar**: enviam um comando manual de passo ao ESP32 quando conectado; ficam desabilitados durante a navegação autônoma.
 
 Para receber os dados do LDS-01RR, conecte o ESP32 ao computador por USB e configure o firmware para enviar uma amostra por linha no formato CSV `angulo_graus,distancia_mm`, terminada em `\n`. Exemplo: `0,850` representa um retorno a 850 mm no ângulo 0°. O ângulo deve estar entre 0° e 360°, medido no sentido anti-horário a partir da frente do sensor; a passagem entre os extremos do ângulo fecha uma varredura. Configure a mesma velocidade serial no firmware e no aplicativo (o padrão é 115200 baud). O firmware do ESP32 deve decodificar o sinal do LDS-01RR; o aplicativo recebe o CSV serial, não o protocolo elétrico/binário nativo do sensor.
+
+Na mesma conexão serial, o aplicativo envia comandos de movimento ao ESP32, um por linha terminada em `\n`: `FRENTE` (avançar um passo), `ESQUERDA` (girar para a esquerda), `DIREITA` (girar para a direita) e `VOLTAR` (recuar um passo). Cada comando representa um passo discreto; o firmware deve executá-lo e continuar enviando as varreduras do LIDAR. Recomenda-se um passo de translação em torno de 10 cm e um passo de giro em torno de 15°, para que a pose continue sendo localizada entre uma varredura e outra. O aplicativo só envia o próximo comando depois que a pose estimada muda, portanto o tamanho real do passo pode ser ajustado no firmware.
 
 O projeto de firmware para ESP32 com o LIDAR LDS-01RR da Xiaomi está disponível em [xiaomi-lidar-lds01rr](https://github.com/mkazimoto/xiaomi-lidar-lds01rr).
 
@@ -58,13 +62,14 @@ O simulador gera até 180 retornos por varredura, adiciona ruído às leituras e
 
 A posição e a orientação exibidas são interpoladas entre as estimativas para suavizar a animação, sem alterar a frequência das varreduras.
 
-O aplicativo pode receber varreduras de um ESP32 via USB serial, mas não implementa a decodificação direta do LDS-01RR e, no modo USB, estima a pose apenas pelo LIDAR, sem odometria. No modo de demonstração, a rota é predefinida e não representa navegação autônoma; os resultados e a precisão não são adequados para controle de um robô real.
+O aplicativo pode receber varreduras de um ESP32 via USB serial, mas não implementa a decodificação direta do LDS-01RR e, no modo USB, estima a pose apenas pelo LIDAR, sem odometria. A navegação autônoma também depende apenas do mapa e da pose estimados pelo LIDAR: ela se apoia no firmware executar os comandos recebidos e não tem como detectar obstáculos que o LIDAR não vê, como degraus ou objetos baixos. No modo de demonstração, a rota é predefinida e não representa navegação autônoma; os resultados e a precisão não são adequados para controle de um robô real.
 
 ## Arquivos principais
 
 - [Program.cs](Program.cs): inicialização da aplicação.
 - [MainForm.cs](MainForm.cs): interface, controles e atualização da simulação.
-- [Esp32LidarSerialReceiver.cs](Esp32LidarSerialReceiver.cs): leitura serial USB e montagem de varreduras CSV do ESP32.
+- [Esp32LidarSerialReceiver.cs](Esp32LidarSerialReceiver.cs): leitura serial USB, montagem de varreduras CSV do ESP32 e envio de comandos de movimento.
+- [AutonomousNavigator.cs](AutonomousNavigator.cs): comandos do robô, exploração por fronteiras e retorno ao ponto de origem.
 - [MapCanvas.cs](MapCanvas.cs): desenho do mapa, dos feixes e do robô.
 - [SlamSimulator.cs](SlamSimulator.cs): ambiente, movimento, leituras sintéticas e estimativa de pose.
 - [ScanLocalizer.cs](ScanLocalizer.cs): localização do robô no mapa estático.

@@ -11,6 +11,7 @@ internal sealed class MainForm : Form
     private readonly SlamSimulator _simulator = new();
     private readonly MapStorage _storage;
     private readonly SerialSettingsStorage _serialSettingsStorage;
+    private readonly AutonomousNavigator _navigator = new();
     private readonly MapCanvas _mapCanvas = new();
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 120 };
     private readonly System.Windows.Forms.Timer _animationTimer = new() { Interval = 16 };
@@ -18,6 +19,8 @@ internal sealed class MainForm : Form
     private readonly Button _runButton = new();
     private readonly Button _resetButton = new();
     private readonly Button _usbButton = new();
+    private readonly Button _navigateButton = new();
+    private readonly List<Button> _commandButtons = [];
     private readonly ComboBox _mapSelector = new();
     private readonly ComboBox _portSelector = new();
     private readonly ComboBox _baudSelector = new();
@@ -83,7 +86,7 @@ internal sealed class MainForm : Form
         var toolbar = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 172,
+            Height = 214,
             Padding = new Padding(12, 6, 12, 6),
             BackColor = Color.FromArgb(31, 41, 53),
             ColumnCount = 1,
@@ -218,6 +221,16 @@ internal sealed class MainForm : Form
         _usbButton.FlatAppearance.BorderSize = 0;
         _usbButton.Click += (_, _) => ToggleUsbConnection();
 
+        _navigateButton.Text = "Navegação autônoma";
+        _navigateButton.Width = 150;
+        _navigateButton.Height = 34;
+        _navigateButton.FlatStyle = FlatStyle.Flat;
+        _navigateButton.BackColor = Color.FromArgb(52, 85, 119);
+        _navigateButton.ForeColor = Color.White;
+        _navigateButton.FlatAppearance.BorderSize = 0;
+        _navigateButton.Enabled = false;
+        _navigateButton.Click += (_, _) => ToggleNavigation();
+
         var header = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -257,12 +270,13 @@ internal sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 2,
+            RowCount = 3,
             BackColor = esp32Group.BackColor,
             Padding = new Padding(2, 0, 2, 0)
         };
-        esp32Controls.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        esp32Controls.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        esp32Controls.RowStyles.Add(new RowStyle(SizeType.Percent, 33.34f));
+        esp32Controls.RowStyles.Add(new RowStyle(SizeType.Percent, 33.33f));
+        esp32Controls.RowStyles.Add(new RowStyle(SizeType.Percent, 33.33f));
         var serialSettings = CreateControlRow();
         serialSettings.Controls.Add(portLabel);
         serialSettings.Controls.Add(_portSelector);
@@ -270,8 +284,15 @@ internal sealed class MainForm : Form
         serialSettings.Controls.Add(_baudSelector);
         var serialActions = CreateControlRow();
         serialActions.Controls.Add(_usbButton);
+        serialActions.Controls.Add(_navigateButton);
+        var commandActions = CreateControlRow();
+        commandActions.Controls.Add(CreateCommandButton(RobotCommand.Forward, "Frente", 60));
+        commandActions.Controls.Add(CreateCommandButton(RobotCommand.TurnLeft, "Girar para Esquerda", 125));
+        commandActions.Controls.Add(CreateCommandButton(RobotCommand.TurnRight, "Girar para Direita", 115));
+        commandActions.Controls.Add(CreateCommandButton(RobotCommand.Back, "Voltar", 60));
         esp32Controls.Controls.Add(serialSettings, 0, 0);
         esp32Controls.Controls.Add(serialActions, 0, 1);
+        esp32Controls.Controls.Add(commandActions, 0, 2);
         esp32Group.Controls.Add(esp32Controls);
 
         var groups = new TableLayoutPanel
@@ -313,6 +334,25 @@ internal sealed class MainForm : Form
             BackColor = Color.FromArgb(31, 41, 53),
             Margin = new Padding(0)
         };
+
+    private Button CreateCommandButton(RobotCommand command, string text, int width)
+    {
+        var button = new Button
+        {
+            Text = text,
+            Width = width,
+            Height = 34,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(52, 65, 80),
+            ForeColor = Color.White,
+            Enabled = false,
+            AccessibleName = text
+        };
+        button.FlatAppearance.BorderSize = 0;
+        button.Click += (_, _) => SendManualCommand(command);
+        _commandButtons.Add(button);
+        return button;
+    }
 
     private Control CreateStatusBar()
     {
@@ -671,6 +711,7 @@ internal sealed class MainForm : Form
         _latestScan = null;
         _serialReceiver = receiver;
         _simulator.BeginExternalMapping();
+        _navigator.Stop();
         _runButton.Enabled = false;
         _resetButton.Enabled = false;
         _mapSelector.Enabled = false;
@@ -679,6 +720,7 @@ internal sealed class MainForm : Form
         _usbButton.Text = "Desconectar";
         _usbButton.BackColor = Color.FromArgb(165, 111, 53);
         _inputStatusLabel.Text = $"USB: {port} conectado; aguardando varredura";
+        ResetNavigationControls();
         RefreshView();
         SaveSerialSettings(port, baudRate);
     }
@@ -702,6 +744,7 @@ internal sealed class MainForm : Form
     {
         var receiver = _serialReceiver;
         _serialReceiver = null;
+        _navigator.Stop();
         if (receiver is not null)
         {
             receiver.ScanReceived -= OnExternalScanReceived;
@@ -718,11 +761,109 @@ internal sealed class MainForm : Form
         _usbButton.Text = "Conectar ESP32 via USB";
         _usbButton.BackColor = Color.FromArgb(52, 85, 119);
         _inputStatusLabel.Text = "Fonte: simulador";
+        ResetNavigationControls();
         if (resetSimulation)
         {
             StopSimulation();
             _simulator.LoadMap(_simulator.CurrentMap);
             RefreshView();
+        }
+    }
+
+    private void ToggleNavigation()
+    {
+        if (_serialReceiver is null)
+        {
+            return;
+        }
+
+        if (_navigator.IsActive)
+        {
+            _navigator.Stop();
+            _inputStatusLabel.Text = _navigator.Status;
+            ResetNavigationControls();
+            return;
+        }
+
+        _navigator.Start();
+        _navigateButton.Text = "Parar navegação";
+        _navigateButton.BackColor = Color.FromArgb(165, 111, 53);
+        foreach (var button in _commandButtons)
+        {
+            button.Enabled = false;
+        }
+
+        _inputStatusLabel.Text = _navigator.Status;
+    }
+
+    private void ResetNavigationControls()
+    {
+        var connected = _serialReceiver is not null;
+        _navigateButton.Text = "Navegação autônoma";
+        _navigateButton.BackColor = Color.FromArgb(52, 85, 119);
+        _navigateButton.Enabled = connected;
+        foreach (var button in _commandButtons)
+        {
+            button.Enabled = connected && !_navigator.IsActive;
+        }
+    }
+
+    private void SendManualCommand(RobotCommand command)
+    {
+        if (_serialReceiver is not { } receiver || _navigator.IsActive)
+        {
+            return;
+        }
+
+        try
+        {
+            receiver.SendCommand(RobotCommandProtocol.ToWire(command));
+            _inputStatusLabel.Text = $"Comando enviado: {RobotCommandProtocol.ToWire(command)}";
+        }
+        catch (Exception ex) when (
+            ex is IOException or InvalidOperationException or TimeoutException or UnauthorizedAccessException)
+        {
+            _inputStatusLabel.Text = $"Erro USB: {ex.Message}";
+            MessageBox.Show(this, $"Não foi possível enviar o comando ao ESP32.\n\n{ex.Message}",
+                "Navegação autônoma", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void UpdateAutonomousNavigation(Esp32LidarSerialReceiver receiver)
+    {
+        var wasActive = _navigator.IsActive;
+        var command = _navigator.Update(new NavigationInput(
+            _simulator.EstimatedPose,
+            _simulator.CurrentScan,
+            _simulator.MapPoints,
+            _simulator.LaserCells,
+            _simulator.IsAwaitingInitialAlignment,
+            _simulator.IsLocalizationLost));
+        _inputStatusLabel.Text = _navigator.Status;
+        if (command is RobotCommand robotCommand)
+        {
+            try
+            {
+                receiver.SendCommand(RobotCommandProtocol.ToWire(robotCommand));
+            }
+            catch (Exception ex) when (
+                ex is IOException or InvalidOperationException or TimeoutException or UnauthorizedAccessException)
+            {
+                _navigator.Stop();
+                _inputStatusLabel.Text = $"Erro USB: {ex.Message}";
+                ResetNavigationControls();
+                MessageBox.Show(this, $"Não foi possível enviar o comando ao ESP32.\n\n{ex.Message}",
+                    "Navegação autônoma", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+        }
+
+        if (wasActive && !_navigator.IsActive)
+        {
+            ResetNavigationControls();
+            MessageBox.Show(this, _navigator.Status + ".",
+                "Navegação autônoma", MessageBoxButtons.OK,
+                _navigator.Phase == NavigationPhase.Completed ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
         }
     }
 
@@ -766,6 +907,10 @@ internal sealed class MainForm : Form
                     ? $"USB: varredura ignorada ({scan.Count} pontos)"
                     : $"USB: varredura recebida ({scan.Count} pontos)";
                 RefreshView(keepLaserHistory: true);
+                if (_navigator.IsActive)
+                {
+                    UpdateAutonomousNavigation(receiver);
+                }
             }
         }
         finally

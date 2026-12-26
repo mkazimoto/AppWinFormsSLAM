@@ -9,9 +9,11 @@ internal sealed class Esp32LidarSerialReceiver : IDisposable
     private const double MaxRangeMillimeters = 6500;
     private const int MaxLineLength = 256;
     private const int ReadTimeoutMilliseconds = 200;
+    private const int WriteTimeoutMilliseconds = 500;
     private readonly SerialPort _port;
     private readonly StringBuilder _buffer = new();
     private readonly List<PointF> _scan = [];
+    private readonly object _writeLock = new();
     private Thread? _reader;
     private volatile bool _stopping;
     private double? _previousAngle;
@@ -23,7 +25,8 @@ internal sealed class Esp32LidarSerialReceiver : IDisposable
         {
             Handshake = Handshake.None,
             NewLine = "\n",
-            ReadTimeout = ReadTimeoutMilliseconds
+            ReadTimeout = ReadTimeoutMilliseconds,
+            WriteTimeout = WriteTimeoutMilliseconds
         };
         _port.ErrorReceived += OnErrorReceived;
     }
@@ -37,6 +40,14 @@ internal sealed class Esp32LidarSerialReceiver : IDisposable
         _port.Open();
         _reader = new Thread(ReadLoop) { IsBackground = true, Name = "Leitura ESP32" };
         _reader.Start();
+    }
+
+    public void SendCommand(string command)
+    {
+        lock (_writeLock)
+        {
+            _port.Write(command + "\n");
+        }
     }
 
     public void Dispose()

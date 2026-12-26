@@ -10,5 +10,6 @@
     <Compile Include="..\ScanLocalizer.cs" Link="ScanLocalizer.cs" />
     <Compile Include="..\SlamSimulator.cs" Link="SlamSimulator.cs" />
     <Compile Include="..\MapStorage.cs" Link="MapStorage.cs" />
+    <Compile Include="..\AutonomousNavigator.cs" Link="AutonomousNavigator.cs" />
   </ItemGroup>
 </Project>
