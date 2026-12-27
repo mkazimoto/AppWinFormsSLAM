@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>LidarSlamDemo.PerformanceProbe</AssemblyName>
+    <RootNamespace>LidarSlamDemo.PerformanceProbe</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\AutonomousNavigator.cs" Link="AutonomousNavigator.cs" />
+    <Compile Include="..\..\InitialWallAlignment.cs" Link="InitialWallAlignment.cs" />
+    <Compile Include="..\..\LidarScanParser.cs" Link="LidarScanParser.cs" />
+    <Compile Include="..\..\MapCanvas.cs" Link="MapCanvas.cs" />
+    <Compile Include="..\..\MapStorage.cs" Link="MapStorage.cs" />
+    <Compile Include="..\..\ScanLocalizer.cs" Link="ScanLocalizer.cs" />
+    <Compile Include="..\..\SerialSettingsStorage.cs" Link="SerialSettingsStorage.cs" />
+    <Compile Include="..\..\SlamJsonContext.cs" Link="SlamJsonContext.cs" />
+    <Compile Include="..\..\SlamSimulator.cs" Link="SlamSimulator.cs" />
+  </ItemGroup>
+
+</Project>

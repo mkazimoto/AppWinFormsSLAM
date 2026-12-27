@@ -15,6 +15,7 @@ internal sealed class SlamSimulator
     private const double FreeSpaceEndpointClearance = 0.25;
     private const double FreeSpaceEndpointClearanceSquared = FreeSpaceEndpointClearance * FreeSpaceEndpointClearance;
     private const double DistanceTransformFar = 1e9;
+    private const double DistanceCellLimit = 485;
     internal const double GridResolution = 0.025;
     internal const double GridOriginX = -7;
     internal const double GridOriginY = -6;
@@ -22,6 +23,7 @@ internal sealed class SlamSimulator
     internal const int GridHeight = 481;
     private const double StepDistance = 0.045;
     private const double TurnAngle = 0.09;
+    private static readonly int MatchRadiusCells = (int)Math.Ceiling(MatchDistance / GridResolution);
 
     private static readonly PointF[] TwoRoomRoute =
     [
@@ -138,11 +140,16 @@ internal sealed class SlamSimulator
     private readonly Random _random = new(41);
     private readonly double[] _mapDistances = new double[GridWidth * GridHeight];
     private readonly double[] _distanceTransform = new double[GridWidth * GridHeight];
-    private readonly double[] _lineInput = new double[Math.Max(GridWidth, GridHeight)];
-    private readonly double[] _lineOutput = new double[Math.Max(GridWidth, GridHeight)];
-    private readonly int[] _transformV = new int[Math.Max(GridWidth, GridHeight)];
-    private readonly double[] _transformZ = new double[Math.Max(GridWidth, GridHeight) + 1];
+    private readonly double[] _distanceTransformTransposed = new double[GridHeight * GridWidth];
+    private readonly double[] _mapDistancesTransposed = new double[GridHeight * GridWidth];
+    private readonly int[] _processedStamp = new int[GridWidth * GridHeight];
+    private readonly List<int> _addedCells = [];
+    private int[] _endpointX = new int[RayCount];
+    private int[] _endpointY = new int[RayCount];
+    private bool _mapListsDirty;
     private int _scanStamp;
+
+    private DistanceLineScratch? _columnScratch;
 
     private Pose2D _truePose;
     private Pose2D _odometryPose;
@@ -210,6 +217,13 @@ internal sealed class SlamSimulator
             }
         }
 
+        var currentScan = CurrentScan;
+        var savedScan = new SavedPoint[currentScan.Count];
+        for (var i = 0; i < savedScan.Length; i++)
+        {
+            savedScan[i] = new SavedPoint(currentScan[i].X, currentScan[i].Y);
+        }
+
         return new SavedMap
         {
             Version = MapStorage.CurrentVersion,
@@ -218,7 +232,7 @@ internal sealed class SlamSimulator
             WallCells = walls.ToArray(),
             TemporaryCells = temporary.ToArray(),
             LaserCells = _laserCells.ToArray(),
-            Scan = CurrentScan.Select(point => new SavedPoint(point.X, point.Y)).ToArray(),
+            Scan = savedScan,
             ScanCount = ScanCount,
             MatchError = double.IsNaN(LastMatchError) ? null : LastMatchError
         };
@@ -267,9 +281,17 @@ internal sealed class SlamSimulator
         }
 
         RebuildMapLists();
+        _mapListsDirty = false;
+        _addedCells.Clear();
         RebuildDistanceField();
         EstimatedPose = saved.Pose;
-        CurrentScan = saved.Scan.Select(point => new PointF(point.X, point.Y)).ToArray();
+        var restoredScan = new PointF[saved.Scan.Length];
+        for (var i = 0; i < restoredScan.Length; i++)
+        {
+            restoredScan[i] = new PointF(saved.Scan[i].X, saved.Scan[i].Y);
+        }
+
+        CurrentScan = restoredScan;
         ScanCount = saved.ScanCount;
         LastMatchError = saved.MatchError ?? double.NaN;
         IsComplete = true;
@@ -299,6 +321,8 @@ internal sealed class SlamSimulator
         _laserCells.Clear();
         Array.Clear(_seenLaserCells);
         Array.Fill(_mapDistances, MatchDistanceSquared);
+        _mapListsDirty = false;
+        _addedCells.Clear();
         ScanCount = 0;
         LastMatchError = 0;
         IsComplete = false;
@@ -324,6 +348,8 @@ internal sealed class SlamSimulator
         _laserCells.Clear();
         Array.Clear(_seenLaserCells);
         Array.Fill(_mapDistances, MatchDistanceSquared);
+        _mapListsDirty = false;
+        _addedCells.Clear();
         EstimatedPose = new Pose2D(0, 0, 0);
         CurrentScan = Array.Empty<PointF>();
         ScanCount = 0;
@@ -344,7 +370,12 @@ internal sealed class SlamSimulator
     // Only reads the map, so the expensive search can run off the UI thread.
     public ScanFix LocateScan(IReadOnlyList<PointF> scan)
     {
-        var points = scan.Select(point => new PointF(point.X, -point.Y)).ToArray();
+        var points = new PointF[scan.Count];
+        for (var i = 0; i < points.Length; i++)
+        {
+            points[i] = new PointF(scan[i].X, -scan[i].Y);
+        }
+
         if (IsAwaitingInitialAlignment)
         {
             var aligned = InitialWallAlignment.TryFindRotation(scan, out var rotation);
@@ -480,7 +511,8 @@ internal sealed class SlamSimulator
 
     private PointF[] GenerateScan(Pose2D pose)
     {
-        var returns = new List<PointF>(RayCount);
+        var returns = new PointF[RayCount];
+        var count = 0;
         for (var ray = 0; ray < RayCount; ray++)
         {
             var localAngle = ray * (Math.PI * 2 / RayCount);
@@ -489,13 +521,13 @@ internal sealed class SlamSimulator
             if (distance < MaxRange)
             {
                 distance = Math.Max(0.08, distance + NextNoise(0.008));
-                returns.Add(new PointF(
+                returns[count++] = new PointF(
                     (float)(distance * Math.Cos(localAngle)),
-                    (float)(distance * Math.Sin(localAngle))));
+                    (float)(distance * Math.Sin(localAngle)));
             }
         }
 
-        return returns.ToArray();
+        return count == returns.Length ? returns : returns.AsSpan(0, count).ToArray();
     }
 
     private double CastRay(double originX, double originY, double directionX, double directionY)
@@ -546,21 +578,31 @@ internal sealed class SlamSimulator
         return nearest;
     }
 
-    private void AddScanToMap(IEnumerable<PointF> scan, Pose2D pose)
+    private void AddScanToMap(IReadOnlyList<PointF> scan, Pose2D pose)
     {
         var stamp = ++_scanStamp;
+        _addedCells.Clear();
         var c = Math.Cos(pose.Theta);
         var s = Math.Sin(pose.Theta);
         var originX = (int)Math.Round((pose.X - GridOriginX) / GridResolution);
         var originY = (int)Math.Round((pose.Y - GridOriginY) / GridResolution);
-        var endpoints = new List<(int X, int Y)>();
-        foreach (var point in scan)
+        var count = scan.Count;
+        if (_endpointX.Length < count)
         {
+            var capacity = Math.Max(count, _endpointX.Length * 2);
+            _endpointX = new int[capacity];
+            _endpointY = new int[capacity];
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            var point = scan[i];
             var worldX = pose.X + c * point.X - s * point.Y;
             var worldY = pose.Y + s * point.X + c * point.Y;
             var x = (int)Math.Round((worldX - GridOriginX) / GridResolution);
             var y = (int)Math.Round((worldY - GridOriginY) / GridResolution);
-            endpoints.Add((x, y));
+            _endpointX[i] = x;
+            _endpointY[i] = y;
             if (x >= 0 && x < GridWidth && y >= 0 && y < GridHeight)
             {
                 _lastHitStamp[y * GridWidth + x] = stamp;
@@ -568,19 +610,22 @@ internal sealed class SlamSimulator
         }
 
         var added = false;
-        var processed = new HashSet<int>();
-        foreach (var endpoint in endpoints)
+        for (var i = 0; i < count; i++)
         {
-            if (endpoint.X < 0 || endpoint.X >= GridWidth || endpoint.Y < 0 || endpoint.Y >= GridHeight)
+            var endpointX = _endpointX[i];
+            var endpointY = _endpointY[i];
+            if (endpointX < 0 || endpointX >= GridWidth || endpointY < 0 || endpointY >= GridHeight)
             {
                 continue;
             }
 
-            var index = endpoint.Y * GridWidth + endpoint.X;
-            if (!processed.Add(index))
+            var index = endpointY * GridWidth + endpointX;
+            if (_processedStamp[index] == stamp)
             {
                 continue;
             }
+
+            _processedStamp[index] = stamp;
 
             if (_confidence[index] > 0)
             {
@@ -590,7 +635,7 @@ internal sealed class SlamSimulator
 
             // Hits just beside an existing surface reinforce it instead of creating a duplicate cell.
             // Cells added by this same scan stay distinct so measurements 2.5 cm apart keep their detail.
-            var nearby = FindNearbyOccupiedCell(endpoint.X, endpoint.Y, stamp);
+            var nearby = FindNearbyOccupiedCell(endpointX, endpointY, stamp);
             if (nearby >= 0)
             {
                 CreditHit(nearby, stamp);
@@ -604,21 +649,66 @@ internal sealed class SlamSimulator
 
             _confidence[index] = 1;
             _occupiedCells.Add(index);
+            _addedCells.Add(index);
             _lastHitStamp[index] = stamp;
             _lastCreditedStamp[index] = stamp;
             _lastAddedStamp[index] = stamp;
             added = true;
         }
 
-        foreach (var endpoint in endpoints)
+        for (var i = 0; i < count; i++)
         {
-            AddLaserCells(originX, originY, endpoint.X, endpoint.Y, stamp);
+            AddLaserCells(originX, originY, _endpointX[i], _endpointY[i], stamp);
         }
 
-        var removed = RebuildMapLists();
-        if (added || removed)
+        if (added)
+        {
+            _mapListsDirty = true;
+        }
+
+        var removed = false;
+        if (_mapListsDirty)
+        {
+            removed = RebuildMapLists();
+            _mapListsDirty = false;
+        }
+
+        if (removed)
         {
             RebuildDistanceField();
+        }
+        else if (added)
+        {
+            UpdateDistanceFieldForAddedCells();
+        }
+    }
+
+    // Adding a site can only lower distances within MatchDistance, so the full transform is not needed.
+    private void UpdateDistanceFieldForAddedCells()
+    {
+        foreach (var index in _addedCells)
+        {
+            var centerX = index % GridWidth;
+            var centerY = index / GridWidth;
+            var minX = Math.Max(0, centerX - MatchRadiusCells);
+            var maxX = Math.Min(GridWidth - 1, centerX + MatchRadiusCells);
+            var minY = Math.Max(0, centerY - MatchRadiusCells);
+            var maxY = Math.Min(GridHeight - 1, centerY + MatchRadiusCells);
+            for (var y = minY; y <= maxY; y++)
+            {
+                var dy = y - centerY;
+                var rowStart = y * GridWidth;
+                for (var x = minX; x <= maxX; x++)
+                {
+                    var dx = x - centerX;
+                    var distance = (dx * dx + dy * dy) * GridResolution * GridResolution;
+                    var position = rowStart + x;
+                    if (distance < _mapDistances[position])
+                    {
+                        _mapDistances[position] = distance;
+                    }
+                }
+            }
         }
     }
 
@@ -633,6 +723,11 @@ internal sealed class SlamSimulator
         _lastCreditedStamp[index] = stamp;
         if (_confidence[index] < MaxCellConfidence)
         {
+            if (_confidence[index] == FixedWallConfidence - 1)
+            {
+                _mapListsDirty = true;
+            }
+
             _confidence[index]++;
         }
     }
@@ -693,7 +788,12 @@ internal sealed class SlamSimulator
                     _lastFreeStamp[index] != stamp)
                 {
                     _lastFreeStamp[index] = stamp;
-                    _confidence[index]--;
+                    var confidence = _confidence[index];
+                    _confidence[index] = (byte)(confidence - 1);
+                    if (confidence == FixedWallConfidence || confidence == 1)
+                    {
+                        _mapListsDirty = true;
+                    }
                 }
             }
 
@@ -766,48 +866,118 @@ internal sealed class SlamSimulator
             return;
         }
 
+        // The row pass is the 1D squared distance to the nearest occupied cell of each row.
         for (var y = 0; y < GridHeight; y++)
         {
             var rowStart = y * GridWidth;
+            var last = -1;
             for (var x = 0; x < GridWidth; x++)
             {
-                _lineInput[x] = _confidence[rowStart + x] > 0 ? 0 : DistanceTransformFar;
+                if (_confidence[rowStart + x] > 0)
+                {
+                    last = x;
+                    _distanceTransform[rowStart + x] = 0;
+                }
+                else if (last >= 0)
+                {
+                    var distance = x - last;
+                    _distanceTransform[rowStart + x] = distance * distance;
+                }
+                else
+                {
+                    _distanceTransform[rowStart + x] = DistanceTransformFar;
+                }
             }
 
-            TransformDistanceLine(_lineInput, GridWidth, _lineOutput);
-            Array.Copy(_lineOutput, 0, _distanceTransform, rowStart, GridWidth);
+            last = -1;
+            for (var x = GridWidth - 1; x >= 0; x--)
+            {
+                if (_confidence[rowStart + x] > 0)
+                {
+                    last = x;
+                }
+                else if (last >= 0)
+                {
+                    var distance = last - x;
+                    var value = distance * distance;
+                    if (value < _distanceTransform[rowStart + x])
+                    {
+                        _distanceTransform[rowStart + x] = value;
+                    }
+                }
+            }
         }
 
+        TransposeBlocks(_distanceTransform, _distanceTransformTransposed, GridWidth, GridHeight);
+
+        var scratch = _columnScratch ??= new DistanceLineScratch(GridHeight);
         for (var x = 0; x < GridWidth; x++)
         {
+            var lineStart = x * GridHeight;
+            Array.Copy(_distanceTransformTransposed, lineStart, scratch.Input, 0, GridHeight);
+            TransformDistanceLine(scratch.Input, GridHeight, scratch.Output, scratch.V, scratch.Z);
+            var output = scratch.Output;
             for (var y = 0; y < GridHeight; y++)
             {
-                _lineInput[y] = _distanceTransform[y * GridWidth + x];
+                var distance = output[y] * GridResolution * GridResolution;
+                _mapDistancesTransposed[lineStart + y] = distance > MatchDistanceSquared ? MatchDistanceSquared : distance;
             }
+        }
 
-            TransformDistanceLine(_lineInput, GridHeight, _lineOutput);
-            for (var y = 0; y < GridHeight; y++)
+        TransposeBlocks(_mapDistancesTransposed, _mapDistances, GridHeight, GridWidth);
+    }
+
+    // Copies in tiles so both the read and the write stay cache friendly.
+    private static void TransposeBlocks(double[] source, double[] destination, int width, int height)
+    {
+        const int block = 32;
+        for (var y0 = 0; y0 < height; y0 += block)
+        {
+            var yEnd = Math.Min(y0 + block, height);
+            for (var x0 = 0; x0 < width; x0 += block)
             {
-                var distance = _lineOutput[y] * GridResolution * GridResolution;
-                _mapDistances[y * GridWidth + x] = distance > MatchDistanceSquared ? MatchDistanceSquared : distance;
+                var xEnd = Math.Min(x0 + block, width);
+                for (var y = y0; y < yEnd; y++)
+                {
+                    var rowStart = y * width;
+                    for (var x = x0; x < xEnd; x++)
+                    {
+                        destination[x * height + y] = source[rowStart + x];
+                    }
+                }
             }
         }
     }
 
-    private void TransformDistanceLine(double[] input, int count, double[] output)
+    private static void TransformDistanceLine(
+        double[] input, int count, double[] output, int[] transformV, double[] transformZ)
     {
-        var k = 0;
-        _transformV[0] = 0;
-        _transformZ[0] = double.NegativeInfinity;
-        _transformZ[1] = double.PositiveInfinity;
-        for (var q = 1; q < count; q++)
+        var k = -1;
+        for (var q = 0; q < count; q++)
         {
+            var value = input[q];
+            // Results above the clamp limit are indistinguishable, so those parabolas can be skipped.
+            if (value > DistanceCellLimit)
+            {
+                continue;
+            }
+
+            if (k < 0)
+            {
+                k = 0;
+                transformV[0] = q;
+                transformZ[0] = double.NegativeInfinity;
+                transformZ[1] = double.PositiveInfinity;
+                continue;
+            }
+
+            var qTerm = value + (double)q * q;
             double intersection;
             while (true)
             {
-                var r = _transformV[k];
-                intersection = (input[q] + q * q - input[r] - r * r) / (2.0 * (q - r));
-                if (intersection <= _transformZ[k])
+                var r = transformV[k];
+                intersection = (qTerm - (input[r] + (double)r * r)) / (2.0 * (q - r));
+                if (intersection <= transformZ[k])
                 {
                     k--;
                 }
@@ -818,20 +988,26 @@ internal sealed class SlamSimulator
             }
 
             k++;
-            _transformV[k] = q;
-            _transformZ[k] = intersection;
-            _transformZ[k + 1] = double.PositiveInfinity;
+            transformV[k] = q;
+            transformZ[k] = intersection;
+            transformZ[k + 1] = double.PositiveInfinity;
+        }
+
+        if (k < 0)
+        {
+            Array.Fill(output, DistanceTransformFar, 0, count);
+            return;
         }
 
         k = 0;
         for (var q = 0; q < count; q++)
         {
-            while (_transformZ[k + 1] < q)
+            while (transformZ[k + 1] < q)
             {
                 k++;
             }
 
-            var r = _transformV[k];
+            var r = transformV[k];
             var difference = q - r;
             output[q] = difference * difference + input[r];
         }
@@ -945,6 +1121,22 @@ internal sealed class SlamSimulator
 
     private readonly record struct Segment(double X1, double Y1, double X2, double Y2);
     private readonly record struct CircleObstacle(double X, double Y, double Radius);
+
+    private sealed class DistanceLineScratch
+    {
+        public DistanceLineScratch(int length)
+        {
+            Input = new double[length];
+            Output = new double[length];
+            V = new int[length];
+            Z = new double[length + 1];
+        }
+
+        public double[] Input { get; }
+        public double[] Output { get; }
+        public int[] V { get; }
+        public double[] Z { get; }
+    }
 }
 
 internal readonly record struct Pose2D(double X, double Y, double Theta);

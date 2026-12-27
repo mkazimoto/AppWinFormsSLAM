@@ -28,7 +28,7 @@ internal sealed class SerialSettingsStorage
                 return null;
             }
 
-            var settings = JsonSerializer.Deserialize<SerialSettings>(stream);
+            var settings = JsonSerializer.Deserialize(stream, SlamJsonContext.Default.SerialSettings);
             return SerialSettings.IsValid(settings) ? settings : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -53,7 +53,7 @@ internal sealed class SerialSettingsStorage
             using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 temporaryCreated = true;
-                JsonSerializer.Serialize(stream, settings);
+                JsonSerializer.Serialize(stream, settings, SlamJsonContext.Default.SerialSettings);
                 stream.Flush(flushToDisk: true);
             }
 

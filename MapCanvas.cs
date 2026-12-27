@@ -1,4 +1,6 @@
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 
 namespace LidarSlamDemo;
 
@@ -6,10 +8,34 @@ internal sealed class MapCanvas : Control
 {
     private static readonly Color BackgroundColor = Color.FromArgb(65, 75, 80);
     private static readonly Color LaserHistoryColor = Color.FromArgb(115, 125, 130);
-    private static readonly Color WallOutlineColor = Color.FromArgb(14, 20, 26);
-    private static readonly Color TemporaryObstacleColor = Color.FromArgb(245, 150, 60);
-    private static readonly Color TemporaryObstacleOutlineColor = Color.FromArgb(80, 45, 10);
-    private readonly Bitmap _laserHistory = new(SlamSimulator.GridWidth, SlamSimulator.GridHeight);
+    private static readonly Pen GridPen = new(Color.FromArgb(115, 125, 130), 1);
+    private static readonly Pen AxisPen = new(Color.FromArgb(145, 155, 160), 1);
+    private static readonly SolidBrush GridTextBrush = new(Color.FromArgb(220, 225, 228));
+    private static readonly Font GridFont = new("Segoe UI", 8);
+    private static readonly SolidBrush WallOutlineBrush = new(Color.FromArgb(14, 20, 26));
+    private static readonly SolidBrush WallPointBrush = new(Color.Black);
+    private static readonly SolidBrush TemporaryObstacleOutlineBrush = new(Color.FromArgb(80, 45, 10));
+    private static readonly SolidBrush TemporaryObstacleBrush = new(Color.FromArgb(245, 150, 60));
+    private static readonly Pen ScanPen = new(Color.White, 1);
+    private static readonly SolidBrush RobotBodyBrush = new(Color.FromArgb(98, 220, 140));
+    private static readonly Pen RobotHaloPen = new(Color.FromArgb(150, 98, 220, 140), 3);
+    private static readonly Pen RobotOutlinePen = new(Color.Black, 2);
+    private static readonly SolidBrush RobotLabelBrush = new(Color.White);
+    private static readonly SolidBrush RobotLabelBackgroundBrush = new(Color.FromArgb(220, 25, 34, 44));
+    private static readonly Font RobotLabelFont = new("Segoe UI", 9, FontStyle.Bold);
+    private static readonly SolidBrush LegendBackgroundBrush = new(Color.FromArgb(220, 25, 34, 44));
+    private static readonly SolidBrush LegendHistoryBrush = new(Color.FromArgb(115, 125, 130));
+    private static readonly SolidBrush LegendScanBrush = new(Color.White);
+    private static readonly SolidBrush LegendTextBrush = new(Color.FromArgb(218, 226, 234));
+    private static readonly Font LegendFont = new("Segoe UI", 9);
+    private static readonly string[] GridLabels = CreateGridLabels();
+    private readonly Bitmap _laserHistory = new(
+        SlamSimulator.GridWidth, SlamSimulator.GridHeight, PixelFormat.Format32bppArgb);
+    private GraphicsPath? _legendPath;
+    private int _legendPathLeft = int.MinValue;
+    private Pen? _headingPen;
+    private AdjustableArrowCap? _arrowCap;
+    private float _headingPenScale = float.NaN;
     private int _drawnLaserCells;
     private float _zoomFactor = 1;
     private PointF _panOffset;
@@ -18,8 +44,12 @@ internal sealed class MapCanvas : Control
 
     public MapCanvas()
     {
-        SetStyle(ControlStyles.Selectable, true);
+        SetStyle(
+            ControlStyles.Selectable | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer,
+            true);
         DoubleBuffered = true;
+        ResizeRedraw = true;
         BackColor = BackgroundColor;
         Dock = DockStyle.Fill;
         MinimumSize = new Size(400, 300);
@@ -36,25 +66,30 @@ internal sealed class MapCanvas : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        e.Graphics.Clear(BackgroundColor);
+        Render(e.Graphics, ClientSize);
+    }
 
-        var scale = GetBaseScale() * _zoomFactor;
+    internal void Render(Graphics graphics, Size size)
+    {
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.Clear(BackgroundColor);
+
+        var scale = GetBaseScale(size.Width, size.Height) * _zoomFactor;
         if (scale <= 0)
         {
             return;
         }
 
         var center = new PointF(
-            ClientSize.Width / 2f + _panOffset.X,
-            ClientSize.Height / 2f + _panOffset.Y);
-        DrawGrid(e.Graphics, center, scale);
-        DrawLaserHistory(e.Graphics, center, scale);
-        DrawScan(e.Graphics, center, scale);
-        DrawWallPoints(e.Graphics, center, scale);
-        DrawTemporaryPoints(e.Graphics, center, scale);
-        DrawLegend(e.Graphics);
-        DrawRobot(e.Graphics, center, scale);
+            size.Width / 2f + _panOffset.X,
+            size.Height / 2f + _panOffset.Y);
+        DrawGrid(graphics, center, scale, size);
+        DrawLaserHistory(graphics, center, scale);
+        DrawScan(graphics, center, scale);
+        DrawWallPoints(graphics, center, scale);
+        DrawTemporaryPoints(graphics, center, scale);
+        DrawLegend(graphics, size.Width);
+        DrawRobot(graphics, center, scale, size);
     }
 
     public void ResetLaserHistory()
@@ -141,60 +176,63 @@ internal sealed class MapCanvas : Control
         if (disposing)
         {
             _laserHistory.Dispose();
+            _legendPath?.Dispose();
+            _headingPen?.Dispose();
+            _arrowCap?.Dispose();
         }
 
         base.Dispose(disposing);
     }
 
-    private void DrawGrid(Graphics graphics, PointF center, float scale)
+    private static string[] CreateGridLabels()
     {
-        using var gridPen = new Pen(Color.FromArgb(115, 125, 130), 1);
-        using var axisPen = new Pen(Color.FromArgb(145, 155, 160), 1);
-        using var textBrush = new SolidBrush(Color.FromArgb(220, 225, 228));
-        using var font = new Font("Segoe UI", 8);
+        var labels = new string[13];
+        for (var i = 0; i < labels.Length; i++)
+        {
+            labels[i] = (i - 6).ToString();
+        }
 
+        return labels;
+    }
+
+    private void DrawGrid(Graphics graphics, PointF center, float scale, Size size)
+    {
         for (var x = -6; x <= 6; x++)
         {
             var screenX = center.X + x * scale;
-            graphics.DrawLine(x == 0 ? axisPen : gridPen, screenX, 24, screenX, ClientSize.Height - 20);
+            graphics.DrawLine(x == 0 ? AxisPen : GridPen, screenX, 24, screenX, size.Height - 20);
             if (x != 0)
             {
-                graphics.DrawString(x.ToString(), font, textBrush, screenX + 3, center.Y + 4);
+                graphics.DrawString(GridLabels[x + 6], GridFont, GridTextBrush, screenX + 3, center.Y + 4);
             }
         }
 
         for (var y = -5; y <= 5; y++)
         {
             var screenY = center.Y - y * scale;
-            graphics.DrawLine(y == 0 ? axisPen : gridPen, 20, screenY, ClientSize.Width - 20, screenY);
+            graphics.DrawLine(y == 0 ? AxisPen : GridPen, 20, screenY, size.Width - 20, screenY);
             if (y != 0)
             {
-                graphics.DrawString(y.ToString(), font, textBrush, center.X + 4, screenY + 2);
+                graphics.DrawString(GridLabels[y + 6], GridFont, GridTextBrush, center.X + 4, screenY + 2);
             }
         }
 
-        graphics.DrawString("metros", font, textBrush, 20, ClientSize.Height - 22);
+        graphics.DrawString("metros", GridFont, GridTextBrush, 20, size.Height - 22);
     }
 
-    private void DrawWallPoints(Graphics graphics, PointF center, float scale)
-    {
-        using var outlineBrush = new SolidBrush(WallOutlineColor);
-        using var pointBrush = new SolidBrush(Color.Black);
-        DrawPoints(graphics, WallPoints, center, scale, pointBrush, outlineBrush);
-    }
+    private void DrawWallPoints(Graphics graphics, PointF center, float scale) =>
+        DrawPoints(graphics, WallPoints, center, scale, WallPointBrush, WallOutlineBrush);
 
-    private void DrawTemporaryPoints(Graphics graphics, PointF center, float scale)
-    {
-        using var outlineBrush = new SolidBrush(TemporaryObstacleOutlineColor);
-        using var pointBrush = new SolidBrush(TemporaryObstacleColor);
-        DrawPoints(graphics, TemporaryPoints, center, scale, pointBrush, outlineBrush);
-    }
+    private void DrawTemporaryPoints(Graphics graphics, PointF center, float scale) =>
+        DrawPoints(graphics, TemporaryPoints, center, scale, TemporaryObstacleBrush, TemporaryObstacleOutlineBrush);
 
     private static void DrawPoints(
         Graphics graphics, IReadOnlyList<PointF> points, PointF center, float scale, Brush pointBrush, Brush outlineBrush)
     {
         var cellSize = scale * (float)SlamSimulator.GridResolution;
         var outlineSize = cellSize * 1.7f;
+        var smoothingMode = graphics.SmoothingMode;
+        graphics.SmoothingMode = SmoothingMode.None;
         foreach (var point in points)
         {
             var screen = ToScreen(point.X, point.Y, center, scale);
@@ -206,16 +244,33 @@ internal sealed class MapCanvas : Control
                 outlineSize);
             graphics.FillRectangle(pointBrush, screen.X - cellSize / 2, screen.Y - cellSize / 2, cellSize, cellSize);
         }
+
+        graphics.SmoothingMode = smoothingMode;
     }
 
     private void DrawLaserHistory(Graphics graphics, PointF center, float scale)
     {
-        while (_drawnLaserCells < LaserCells.Count)
+        if (_drawnLaserCells < LaserCells.Count)
         {
-            var index = LaserCells[_drawnLaserCells++];
-            var x = index % SlamSimulator.GridWidth;
-            var y = index / SlamSimulator.GridWidth;
-            _laserHistory.SetPixel(x, SlamSimulator.GridHeight - 1 - y, LaserHistoryColor);
+            var data = _laserHistory.LockBits(
+                new Rectangle(0, 0, SlamSimulator.GridWidth, SlamSimulator.GridHeight),
+                ImageLockMode.WriteOnly,
+                PixelFormat.Format32bppArgb);
+            try
+            {
+                var color = LaserHistoryColor.ToArgb();
+                while (_drawnLaserCells < LaserCells.Count)
+                {
+                    var index = LaserCells[_drawnLaserCells++];
+                    var x = index % SlamSimulator.GridWidth;
+                    var y = SlamSimulator.GridHeight - 1 - index / SlamSimulator.GridWidth;
+                    Marshal.WriteInt32(data.Scan0, y * data.Stride + x * 4, color);
+                }
+            }
+            finally
+            {
+                _laserHistory.UnlockBits(data);
+            }
         }
 
         var cellSize = (float)SlamSimulator.GridResolution * scale;
@@ -235,7 +290,6 @@ internal sealed class MapCanvas : Control
 
     private void DrawScan(Graphics graphics, PointF center, float scale)
     {
-        using var scanPen = new Pen(Color.White, 1);
         var origin = ToScreen(RobotPose.X, RobotPose.Y, center, scale);
         var c = Math.Cos(ScanPose.Theta);
         var s = Math.Sin(ScanPose.Theta);
@@ -244,64 +298,76 @@ internal sealed class MapCanvas : Control
             var worldX = ScanPose.X + c * point.X - s * point.Y;
             var worldY = ScanPose.Y + s * point.X + c * point.Y;
             var screen = ToScreen(worldX, worldY, center, scale);
-            graphics.DrawLine(scanPen, origin, screen);
+            graphics.DrawLine(ScanPen, origin, screen);
         }
     }
 
-    private void DrawRobot(Graphics graphics, PointF center, float scale)
+    private void DrawRobot(Graphics graphics, PointF center, float scale, Size size)
     {
         var position = ToScreen(RobotPose.X, RobotPose.Y, center, scale);
-        var robotScale = GetBaseScale();
+        var robotScale = GetBaseScale(size.Width, size.Height);
         var headingLength = 0.42f * robotScale;
         var headingEnd = new PointF(
             position.X + (float)Math.Cos(RobotPose.Theta) * headingLength,
             position.Y - (float)Math.Sin(RobotPose.Theta) * headingLength);
 
-        using var bodyBrush = new SolidBrush(Color.FromArgb(98, 220, 140));
-        using var haloPen = new Pen(Color.FromArgb(150, 98, 220, 140), 3);
-        using var outlinePen = new Pen(Color.Black, 2);
-        using var arrowCap = new AdjustableArrowCap(0.06f * robotScale, 0.08f * robotScale);
-        using var headingPen = new Pen(Color.Red, 3) { CustomEndCap = arrowCap };
-        using var labelBrush = new SolidBrush(Color.White);
-        using var labelBackground = new SolidBrush(Color.FromArgb(220, 25, 34, 44));
-        using var font = new Font("Segoe UI", 9, FontStyle.Bold);
+        // The arrow cap depends on the canvas scale, so it is only rebuilt after a resize.
+        if (_headingPen is null || _headingPenScale != robotScale)
+        {
+            _headingPen?.Dispose();
+            _arrowCap?.Dispose();
+            _arrowCap = new AdjustableArrowCap(0.06f * robotScale, 0.08f * robotScale);
+            _headingPen = new Pen(Color.Red, 3) { CustomEndCap = _arrowCap };
+            _headingPenScale = robotScale;
+        }
+
         var bodyRadius = 0.16f * robotScale;
         var haloRadius = 0.26f * robotScale;
         var label = $"Robo: X {RobotPose.X:F2} m  Y {RobotPose.Y:F2} m";
-        var labelSize = graphics.MeasureString(label, font);
-        var labelX = Math.Clamp(position.X + haloRadius + 4, 0, Math.Max(0, ClientSize.Width - labelSize.Width - 8));
-        var labelY = Math.Clamp(position.Y + haloRadius + 4, 0, Math.Max(0, ClientSize.Height - labelSize.Height - 4));
-        graphics.DrawEllipse(haloPen, position.X - haloRadius, position.Y - haloRadius, haloRadius * 2, haloRadius * 2);
-        graphics.FillEllipse(bodyBrush, position.X - bodyRadius, position.Y - bodyRadius, bodyRadius * 2, bodyRadius * 2);
-        graphics.DrawLine(headingPen, position, headingEnd);
-        graphics.DrawEllipse(outlinePen, position.X - bodyRadius, position.Y - bodyRadius, bodyRadius * 2, bodyRadius * 2);
-        graphics.FillRectangle(labelBackground, labelX, labelY, labelSize.Width + 8, labelSize.Height + 4);
-        graphics.DrawString(label, font, labelBrush, labelX + 4, labelY + 2);
+        var labelSize = graphics.MeasureString(label, RobotLabelFont);
+        var labelX = Math.Clamp(position.X + haloRadius + 4, 0, Math.Max(0, size.Width - labelSize.Width - 8));
+        var labelY = Math.Clamp(position.Y + haloRadius + 4, 0, Math.Max(0, size.Height - labelSize.Height - 4));
+        graphics.DrawEllipse(RobotHaloPen, position.X - haloRadius, position.Y - haloRadius, haloRadius * 2, haloRadius * 2);
+        graphics.FillEllipse(RobotBodyBrush, position.X - bodyRadius, position.Y - bodyRadius, bodyRadius * 2, bodyRadius * 2);
+        graphics.DrawLine(_headingPen, position, headingEnd);
+        graphics.DrawEllipse(RobotOutlinePen, position.X - bodyRadius, position.Y - bodyRadius, bodyRadius * 2, bodyRadius * 2);
+        graphics.FillRectangle(RobotLabelBackgroundBrush, labelX, labelY, labelSize.Width + 8, labelSize.Height + 4);
+        graphics.DrawString(label, RobotLabelFont, RobotLabelBrush, labelX + 4, labelY + 2);
     }
 
-    private void DrawLegend(Graphics graphics)
+    private void DrawLegend(Graphics graphics, int width)
     {
-        using var background = new SolidBrush(Color.FromArgb(220, 25, 34, 44));
-        using var wallBrush = new SolidBrush(Color.Black);
-        using var temporaryBrush = new SolidBrush(TemporaryObstacleColor);
-        using var historyBrush = new SolidBrush(LaserHistoryColor);
-        using var scanBrush = new SolidBrush(Color.White);
-        using var robotBrush = new SolidBrush(Color.FromArgb(98, 220, 140));
-        using var textBrush = new SolidBrush(Color.FromArgb(218, 226, 234));
-        using var font = new Font("Segoe UI", 9);
+        var left = width - 228;
+        if (_legendPath is null || _legendPathLeft != left)
+        {
+            _legendPath?.Dispose();
+            _legendPath = CreateRoundedRectangle(new Rectangle(left, 16, 212, 126), 8);
+            _legendPathLeft = left;
+        }
 
-        var left = ClientSize.Width - 228;
-        graphics.FillRoundedRectangle(background, new Rectangle(left, 16, 212, 126), 8);
-        graphics.FillEllipse(wallBrush, left + 14, 31, 8, 8);
-        graphics.DrawString("Paredes fixas", font, textBrush, left + 28, 27);
-        graphics.FillEllipse(temporaryBrush, left + 14, 53, 8, 8);
-        graphics.DrawString("Obstáculos temporários", font, textBrush, left + 28, 49);
-        graphics.FillEllipse(historyBrush, left + 14, 75, 8, 8);
-        graphics.DrawString("Feixes anteriores", font, textBrush, left + 28, 71);
-        graphics.FillEllipse(scanBrush, left + 14, 97, 8, 8);
-        graphics.DrawString("Feixes atuais", font, textBrush, left + 28, 93);
-        graphics.FillEllipse(robotBrush, left + 14, 119, 8, 8);
-        graphics.DrawString("Robo estimado", font, textBrush, left + 28, 115);
+        graphics.FillPath(LegendBackgroundBrush, _legendPath);
+        graphics.FillEllipse(WallPointBrush, left + 14, 31, 8, 8);
+        graphics.DrawString("Paredes fixas", LegendFont, LegendTextBrush, left + 28, 27);
+        graphics.FillEllipse(TemporaryObstacleBrush, left + 14, 53, 8, 8);
+        graphics.DrawString("Obstáculos temporários", LegendFont, LegendTextBrush, left + 28, 49);
+        graphics.FillEllipse(LegendHistoryBrush, left + 14, 75, 8, 8);
+        graphics.DrawString("Feixes anteriores", LegendFont, LegendTextBrush, left + 28, 71);
+        graphics.FillEllipse(LegendScanBrush, left + 14, 97, 8, 8);
+        graphics.DrawString("Feixes atuais", LegendFont, LegendTextBrush, left + 28, 93);
+        graphics.FillEllipse(RobotBodyBrush, left + 14, 119, 8, 8);
+        graphics.DrawString("Robo estimado", LegendFont, LegendTextBrush, left + 28, 115);
+    }
+
+    private static GraphicsPath CreateRoundedRectangle(Rectangle bounds, int radius)
+    {
+        var path = new GraphicsPath();
+        var diameter = radius * 2;
+        path.AddArc(bounds.X, bounds.Y, diameter, diameter, 180, 90);
+        path.AddArc(bounds.Right - diameter, bounds.Y, diameter, diameter, 270, 90);
+        path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
+        path.AddArc(bounds.X, bounds.Bottom - diameter, diameter, diameter, 90, 90);
+        path.CloseFigure();
+        return path;
     }
 
     private static PointF ToScreen(double x, double y, PointF center, float scale) =>
@@ -333,21 +399,8 @@ internal sealed class MapCanvas : Control
         Invalidate();
     }
 
-    private float GetBaseScale() =>
-        Math.Min((ClientSize.Width - 60f) / 12f, (ClientSize.Height - 60f) / 10f);
-}
+    private float GetBaseScale() => GetBaseScale(ClientSize.Width, ClientSize.Height);
 
-internal static class GraphicsExtensions
-{
-    public static void FillRoundedRectangle(this Graphics graphics, Brush brush, Rectangle bounds, int radius)
-    {
-        using var path = new GraphicsPath();
-        var diameter = radius * 2;
-        path.AddArc(bounds.X, bounds.Y, diameter, diameter, 180, 90);
-        path.AddArc(bounds.Right - diameter, bounds.Y, diameter, diameter, 270, 90);
-        path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
-        path.AddArc(bounds.X, bounds.Bottom - diameter, diameter, diameter, 90, 90);
-        path.CloseFigure();
-        graphics.FillPath(brush, path);
-    }
+    private static float GetBaseScale(float width, float height) =>
+        Math.Min((width - 60f) / 12f, (height - 60f) / 10f);
 }

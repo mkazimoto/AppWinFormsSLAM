@@ -37,7 +37,7 @@ internal sealed class MapStorage
             using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 temporaryCreated = true;
-                JsonSerializer.Serialize(stream, map);
+                JsonSerializer.Serialize(stream, map, SlamJsonContext.Default.SavedMap);
                 stream.Flush(flushToDisk: true);
             }
 
@@ -64,8 +64,13 @@ internal sealed class MapStorage
                 throw new InvalidDataException("O arquivo do mapa é muito grande.");
             }
 
-            var saved = JsonSerializer.Deserialize<SavedMap>(stream)
+            var saved = JsonSerializer.Deserialize(stream, SlamJsonContext.Default.SavedMap)
                 ?? throw new InvalidDataException("O arquivo do mapa está vazio.");
+            if (saved.TemporaryCells is null)
+            {
+                saved = saved with { TemporaryCells = [] };
+            }
+
             Validate(saved, map);
             return saved.Version switch
             {

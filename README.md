@@ -19,6 +19,20 @@ dotnet run --project .\LidarSlamDemo.csproj
 
 O comando restaura as dependências necessárias, compila e abre a aplicação.
 
+## Testes e verificação
+
+Verificações de alinhamento inicial, localização, armazenamento, mapa e navegação autônoma:
+
+```powershell
+dotnet run -c Release --project .\verification\InitialAlignmentChecks.csproj
+```
+
+Sonda de desempenho do núcleo e da renderização do mapa (tempo e alocação por operação; usar sempre em Release para comparar antes/depois):
+
+```powershell
+dotnet run -c Release --project .\verification\PerformanceProbe\PerformanceProbe.csproj
+```
+
 ## Como usar
 
 - **Iniciar**: inicia a movimentação e o mapeamento.
@@ -68,10 +82,14 @@ O aplicativo pode receber varreduras de um ESP32 via USB serial, mas não implem
 
 - [Program.cs](Program.cs): inicialização da aplicação.
 - [MainForm.cs](MainForm.cs): interface, controles e atualização da simulação.
-- [Esp32LidarSerialReceiver.cs](Esp32LidarSerialReceiver.cs): leitura serial USB, montagem de varreduras CSV do ESP32 e envio de comandos de movimento.
+- [Esp32LidarSerialReceiver.cs](Esp32LidarSerialReceiver.cs): leitura serial USB, envio de comandos de movimento e delegação do parsing ao `LidarScanParser`.
+- [LidarScanParser.cs](LidarScanParser.cs): parsing das linhas CSV recebidas do ESP32 e montagem das varreduras.
 - [AutonomousNavigator.cs](AutonomousNavigator.cs): comandos do robô, exploração por fronteiras e retorno ao ponto de origem.
 - [MapCanvas.cs](MapCanvas.cs): desenho do mapa, dos feixes e do robô.
 - [SlamSimulator.cs](SlamSimulator.cs): ambiente, movimento, leituras sintéticas e estimativa de pose.
+- [InitialWallAlignment.cs](InitialWallAlignment.cs): detecção do canto de 90° e orientação inicial do mapa.
 - [ScanLocalizer.cs](ScanLocalizer.cs): localização do robô no mapa estático.
 - [MapStorage.cs](MapStorage.cs): persistência e validação dos mapas concluídos.
 - [SerialSettingsStorage.cs](SerialSettingsStorage.cs): persistência da última porta USB/COM e velocidade serial.
+- [SlamJsonContext.cs](SlamJsonContext.cs): contexto de serialização JSON com geração de código para mapas e configurações seriais.
+- [verification/PerformanceProbe](verification/PerformanceProbe): sonda de desempenho do núcleo e da renderização do mapa.
