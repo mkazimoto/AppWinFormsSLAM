@@ -1,6 +1,6 @@
 # Lidar SLAM Demo
 
-<img width="1186" height="793" alt="LidarSlamDemo_lhHRZ0UNUf" src="https://github.com/user-attachments/assets/ee9b4d32-f904-4b8e-9eda-708dd501bcbe" />
+![Uploading LidarSlamDemo_vr24jxCZR0.gif…]()
 
 Aplicação Windows Forms em .NET 8 que demonstra o mapeamento 2D de um ambiente e a estimativa da posição de um robô usando varreduras LIDAR sintéticas inspiradas no LDS-01RR.
 
