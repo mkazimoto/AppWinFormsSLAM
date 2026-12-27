@@ -180,11 +180,14 @@ using var renderBitmap = new Bitmap(1200, 800);
 using var renderGraphics = Graphics.FromImage(renderBitmap);
 var renderSize = new Size(1200, 800);
 Measure("MapCanvas.Render (pintura completa)", 60, () => canvas.Render(renderGraphics, renderSize));
-
-var drawnLaserCellsField = typeof(MapCanvas).GetField("_drawnLaserCells", BindingFlags.Instance | BindingFlags.NonPublic)!;
-Measure("MapCanvas.Render (histórico de laser novo)", 5, () =>
+Measure("MapCanvas.Render (camada base recriada)", 30, () =>
 {
-    drawnLaserCellsField.SetValue(canvas, 0);
+    canvas.InvalidateBaseLayer();
+    canvas.Render(renderGraphics, renderSize);
+});
+Measure("MapCanvas.Render (histórico de laser recriado)", 5, () =>
+{
+    canvas.ResetLaserHistory();
     canvas.Render(renderGraphics, renderSize);
 });
 

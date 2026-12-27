@@ -643,8 +643,13 @@ internal sealed class MainForm : Form
     private void UpdateStatus()
     {
         UpdatePoseLabel();
-        _scanLabel.Text = $"Varreduras: {_simulator.ScanCount}   •   Mapa: {_simulator.MapPoints.Count:N0} pontos";
-        _qualityLabel.Text = _simulator.IsAwaitingInitialAlignment
+        var scanText = $"Varreduras: {_simulator.ScanCount}   •   Mapa: {_simulator.MapPoints.Count:N0} pontos";
+        if (_scanLabel.Text != scanText)
+        {
+            _scanLabel.Text = scanText;
+        }
+
+        var qualityText = _simulator.IsAwaitingInitialAlignment
             ? "Aguardando canto de 90°"
             : _simulator.IsLocalizationLost
             ? "Localização perdida: mapa preservado"
@@ -653,6 +658,10 @@ internal sealed class MainForm : Form
             : double.IsNaN(_simulator.LastMatchError)
             ? "Localizacao indisponivel: varredura vazia"
             : $"Erro de correspondencia: {_simulator.LastMatchError:F3} m²";
+        if (_qualityLabel.Text != qualityText)
+        {
+            _qualityLabel.Text = qualityText;
+        }
     }
 
     private void RefreshSerialPorts()
@@ -949,15 +958,17 @@ internal sealed class MainForm : Form
 
     private void UpdatePoseLabel()
     {
-        if (_serialReceiver is not null && _simulator.IsAwaitingInitialAlignment)
+        var text = _serialReceiver is not null && _simulator.IsAwaitingInitialAlignment
+            ? "Pose inicial: aguardando canto de 90°"
+            : FormatPoseLabel(_mapCanvas.RobotPose);
+        if (_poseLabel.Text != text)
         {
-            _poseLabel.Text = "Pose inicial: aguardando canto de 90°";
-            return;
+            _poseLabel.Text = text;
         }
-
-        var pose = _mapCanvas.RobotPose;
-        _poseLabel.Text = $"Pose estimada: X {pose.X,5:F2} m   Y {pose.Y,5:F2} m   θ {pose.Theta * 180 / Math.PI,5:F1}°";
     }
+
+    private static string FormatPoseLabel(Pose2D pose) =>
+        $"Pose estimada: X {pose.X,5:F2} m   Y {pose.Y,5:F2} m   θ {pose.Theta * 180 / Math.PI,5:F1}°";
 
     private sealed record MapOption(string Name, SimulatedMap Map)
     {

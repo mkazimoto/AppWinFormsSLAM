@@ -135,7 +135,7 @@ internal sealed class SlamSimulator
     private readonly int[] _lastFreeStamp = new int[GridWidth * GridHeight];
     private readonly int[] _lastCreditedStamp = new int[GridWidth * GridHeight];
     private readonly int[] _lastAddedStamp = new int[GridWidth * GridHeight];
-    private readonly List<int> _laserCells = [];
+    private readonly List<int> _laserCells = new(GridWidth * GridHeight);
     private readonly bool[] _seenLaserCells = new bool[GridWidth * GridHeight];
     private readonly Random _random = new(41);
     private readonly double[] _mapDistances = new double[GridWidth * GridHeight];

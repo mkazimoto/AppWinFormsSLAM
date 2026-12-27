@@ -73,6 +73,7 @@ internal sealed class AutonomousNavigator
     private readonly bool[] _blocked = new bool[CoarseWidth * CoarseHeight];
     private readonly bool[] _visited = new bool[CoarseWidth * CoarseHeight];
     private readonly int[] _parent = new int[CoarseWidth * CoarseHeight];
+    private readonly List<int> _path = [];
     private readonly Queue<int> _queue = new();
     private RobotCommand? _pendingCommand;
     private Pose2D _pendingPose;
@@ -369,7 +370,8 @@ internal sealed class AutonomousNavigator
 
     private List<int> BuildPath(int start, int target)
     {
-        var path = new List<int>();
+        var path = _path;
+        path.Clear();
         for (var cell = target; cell >= 0; cell = _parent[cell])
         {
             path.Add(cell);

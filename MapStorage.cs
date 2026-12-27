@@ -9,6 +9,7 @@ internal sealed class MapStorage
     private const int LegacyGridHeight = 241;
     private const long MaxFileSize = 5 * 1024 * 1024;
     private readonly string _directory;
+    private readonly uint[] _cellPresence = new uint[(SlamSimulator.GridWidth * SlamSimulator.GridHeight + 31) / 32];
 
     public MapStorage()
         : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LidarSlamDemo", "maps"))
@@ -114,7 +115,7 @@ internal sealed class MapStorage
         return Path.Combine(_directory, fileName);
     }
 
-    private static void Validate(SavedMap saved, SimulatedMap expectedMap)
+    private void Validate(SavedMap saved, SimulatedMap expectedMap)
     {
         var cellCount = saved.Version == 1
             ? LegacyGridWidth * LegacyGridHeight
@@ -132,8 +133,7 @@ internal sealed class MapStorage
             saved.Pose.Y > SlamSimulator.GridOriginY + (SlamSimulator.GridHeight - 1) * SlamSimulator.GridResolution ||
             Math.Abs(saved.Pose.Theta) > Math.PI ||
             (saved.MatchError is double error && (!double.IsFinite(error) || error < 0)) ||
-            saved.Scan.Any(point => !float.IsFinite(point.X) || !float.IsFinite(point.Y) ||
-                                    Math.Abs(point.X) > 7.5f || Math.Abs(point.Y) > 7.5f) ||
+            InvalidScan(saved.Scan) ||
             !ValidCells(saved.WallCells, cellCount) || !ValidCells(saved.TemporaryCells, cellCount) ||
             !ValidCells(saved.LaserCells, cellCount) || Overlaps(saved.WallCells, saved.TemporaryCells))
         {
@@ -173,18 +173,64 @@ internal sealed class MapStorage
     private static int ConvertLegacyCell(int index) =>
         index / LegacyGridWidth * 2 * SlamSimulator.GridWidth + index % LegacyGridWidth * 2;
 
-    private static bool ValidCells(int[] cells, int cellCount) =>
-        cells.All(cell => cell >= 0 && cell < cellCount) && cells.Distinct().Count() == cells.Length;
+    private static bool InvalidScan(SavedPoint[] scan)
+    {
+        foreach (var point in scan)
+        {
+            if (!float.IsFinite(point.X) || !float.IsFinite(point.Y) ||
+                Math.Abs(point.X) > 7.5f || Math.Abs(point.Y) > 7.5f)
+            {
+                return true;
+            }
+        }
 
-    private static bool Overlaps(int[] first, int[] second)
+        return false;
+    }
+
+    private bool ValidCells(int[] cells, int cellCount)
+    {
+        Array.Clear(_cellPresence);
+        foreach (var cell in cells)
+        {
+            if ((uint)cell >= (uint)cellCount)
+            {
+                return false;
+            }
+
+            var bit = 1u << (cell & 31);
+            if ((_cellPresence[cell >> 5] & bit) != 0)
+            {
+                return false;
+            }
+
+            _cellPresence[cell >> 5] |= bit;
+        }
+
+        return true;
+    }
+
+    private bool Overlaps(int[] first, int[] second)
     {
         if (first.Length == 0 || second.Length == 0)
         {
             return false;
         }
 
-        var cells = new HashSet<int>(first);
-        return second.Any(cells.Contains);
+        Array.Clear(_cellPresence);
+        foreach (var cell in first)
+        {
+            _cellPresence[cell >> 5] |= 1u << (cell & 31);
+        }
+
+        foreach (var cell in second)
+        {
+            if ((_cellPresence[cell >> 5] & (1u << (cell & 31))) != 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
 

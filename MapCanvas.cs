@@ -31,6 +31,12 @@ internal sealed class MapCanvas : Control
     private static readonly string[] GridLabels = CreateGridLabels();
     private readonly Bitmap _laserHistory = new(
         SlamSimulator.GridWidth, SlamSimulator.GridHeight, PixelFormat.Format32bppArgb);
+    private IReadOnlyList<int> _laserCells = Array.Empty<int>();
+    private Bitmap? _baseLayer;
+    private bool _baseLayerDirty = true;
+    private int _baseLayerLaserCount = -1;
+    private float _baseLayerZoom = float.NaN;
+    private PointF _baseLayerPan;
     private GraphicsPath? _legendPath;
     private int _legendPathLeft = int.MinValue;
     private Pen? _headingPen;
@@ -58,7 +64,21 @@ internal sealed class MapCanvas : Control
 
     public IReadOnlyList<PointF> WallPoints { get; set; } = Array.Empty<PointF>();
     public IReadOnlyList<PointF> TemporaryPoints { get; set; } = Array.Empty<PointF>();
-    public IReadOnlyList<int> LaserCells { get; set; } = Array.Empty<int>();
+
+    public IReadOnlyList<int> LaserCells
+    {
+        get => _laserCells;
+        set
+        {
+            if (!ReferenceEquals(_laserCells, value))
+            {
+                _laserCells = value;
+                _drawnLaserCells = 0;
+                _baseLayerDirty = true;
+            }
+        }
+    }
+
     public IReadOnlyList<PointF> CurrentScan { get; set; } = Array.Empty<PointF>();
     public Pose2D RobotPose { get; set; }
     public Pose2D ScanPose { get; set; }
@@ -69,11 +89,10 @@ internal sealed class MapCanvas : Control
         Render(e.Graphics, ClientSize);
     }
 
+    internal void InvalidateBaseLayer() => _baseLayerDirty = true;
+
     internal void Render(Graphics graphics, Size size)
     {
-        graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        graphics.Clear(BackgroundColor);
-
         var scale = GetBaseScale(size.Width, size.Height) * _zoomFactor;
         if (scale <= 0)
         {
@@ -83,8 +102,9 @@ internal sealed class MapCanvas : Control
         var center = new PointF(
             size.Width / 2f + _panOffset.X,
             size.Height / 2f + _panOffset.Y);
-        DrawGrid(graphics, center, scale, size);
-        DrawLaserHistory(graphics, center, scale);
+        DrawBaseLayer(graphics, size, center, scale);
+
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
         DrawScan(graphics, center, scale);
         DrawWallPoints(graphics, center, scale);
         DrawTemporaryPoints(graphics, center, scale);
@@ -92,11 +112,45 @@ internal sealed class MapCanvas : Control
         DrawRobot(graphics, center, scale, size);
     }
 
+    private void DrawBaseLayer(Graphics graphics, Size size, PointF center, float scale)
+    {
+        if (_baseLayer is null ||
+            _baseLayer.Width != size.Width || _baseLayer.Height != size.Height ||
+            _baseLayerDirty || _baseLayerZoom != _zoomFactor || _baseLayerPan != _panOffset ||
+            _baseLayerLaserCount != LaserCells.Count)
+        {
+            if (_baseLayer is null || _baseLayer.Width != size.Width || _baseLayer.Height != size.Height)
+            {
+                _baseLayer?.Dispose();
+                _baseLayer = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
+            }
+
+            using (var layer = Graphics.FromImage(_baseLayer))
+            {
+                layer.SmoothingMode = SmoothingMode.AntiAlias;
+                layer.Clear(BackgroundColor);
+                DrawGrid(layer, center, scale, size);
+                DrawLaserHistory(layer, center, scale);
+            }
+
+            _baseLayerLaserCount = LaserCells.Count;
+            _baseLayerZoom = _zoomFactor;
+            _baseLayerPan = _panOffset;
+            _baseLayerDirty = false;
+        }
+
+        var compositingMode = graphics.CompositingMode;
+        graphics.CompositingMode = CompositingMode.SourceCopy;
+        graphics.DrawImageUnscaled(_baseLayer, 0, 0);
+        graphics.CompositingMode = compositingMode;
+    }
+
     public void ResetLaserHistory()
     {
         using var graphics = Graphics.FromImage(_laserHistory);
         graphics.Clear(Color.Transparent);
         _drawnLaserCells = 0;
+        _baseLayerDirty = true;
     }
 
     public void ZoomIn() => SetZoomFactor(Math.Min(_zoomFactor * 1.25f, 4f));
@@ -176,6 +230,7 @@ internal sealed class MapCanvas : Control
         if (disposing)
         {
             _laserHistory.Dispose();
+            _baseLayer?.Dispose();
             _legendPath?.Dispose();
             _headingPen?.Dispose();
             _arrowCap?.Dispose();
