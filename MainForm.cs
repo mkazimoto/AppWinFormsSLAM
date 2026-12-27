@@ -24,10 +24,10 @@ internal sealed class MainForm : Form
     private readonly ComboBox _mapSelector = new();
     private readonly ComboBox _portSelector = new();
     private readonly ComboBox _baudSelector = new();
-    private readonly Label _poseLabel = new();
-    private readonly Label _scanLabel = new();
-    private readonly Label _qualityLabel = new();
-    private readonly Label _inputStatusLabel = new();
+    private readonly BufferedStatusLabel _poseLabel = new();
+    private readonly BufferedStatusLabel _scanLabel = new();
+    private readonly BufferedStatusLabel _qualityLabel = new();
+    private readonly BufferedStatusLabel _inputStatusLabel = new();
     private Esp32LidarSerialReceiver? _serialReceiver;
     private IReadOnlyList<PointF>? _latestScan;
     private bool _processingScans;
@@ -356,7 +356,7 @@ internal sealed class MainForm : Form
 
     private Control CreateStatusBar()
     {
-        var statusBar = new TableLayoutPanel
+        var statusBar = new BufferedStatusBar
         {
             Dock = DockStyle.Bottom,
             Height = 42,
@@ -969,6 +969,22 @@ internal sealed class MainForm : Form
 
     private static string FormatPoseLabel(Pose2D pose) =>
         $"Pose estimada: X {pose.X,5:F2} m   Y {pose.Y,5:F2} m   θ {pose.Theta * 180 / Math.PI,5:F1}°";
+
+    private sealed class BufferedStatusBar : TableLayoutPanel
+    {
+        public BufferedStatusBar()
+        {
+            DoubleBuffered = true;
+        }
+    }
+
+    private sealed class BufferedStatusLabel : Label
+    {
+        public BufferedStatusLabel()
+        {
+            DoubleBuffered = true;
+        }
+    }
 
     private sealed record MapOption(string Name, SimulatedMap Map)
     {
