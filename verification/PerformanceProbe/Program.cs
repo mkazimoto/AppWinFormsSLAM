@@ -6,21 +6,31 @@ using LidarSlamDemo;
 static void Measure(string name, int iterations, Action action)
 {
     action();
-    GC.Collect();
-    GC.WaitForPendingFinalizers();
-    GC.Collect();
-    var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
-    var stopwatch = Stopwatch.StartNew();
-    for (var i = 0; i < iterations; i++)
+    const int rounds = 3;
+    var times = new double[rounds];
+    var allocations = new double[rounds];
+    for (var round = 0; round < rounds; round++)
     {
-        action();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        var allocatedBefore = GC.GetTotalAllocatedBytes(precise: true);
+        var stopwatch = Stopwatch.StartNew();
+        for (var i = 0; i < iterations; i++)
+        {
+            action();
+        }
+
+        stopwatch.Stop();
+        var allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
+        times[round] = stopwatch.Elapsed.TotalMilliseconds / iterations;
+        allocations[round] = allocated / Math.Max(1, iterations) / 1024.0;
     }
 
-    stopwatch.Stop();
-    var allocated = GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore;
-    Console.WriteLine(
-        $"{name,-42} {stopwatch.Elapsed.TotalMilliseconds / iterations,8:F2} ms/op " +
-        $"{allocated / Math.Max(1, iterations) / 1024.0,9:F1} KB/op");
+    // The median of three rounds filters spikes caused by other processes on the machine.
+    Array.Sort(times);
+    Array.Sort(allocations);
+    Console.WriteLine($"{name,-42} {times[rounds / 2],8:F2} ms/op {allocations[rounds / 2],9:F1} KB/op");
 }
 
 Console.WriteLine($"{"Cenário",-42} {"Tempo",14} {"Alocação",15}");
@@ -49,13 +59,11 @@ Measure("SlamSimulator.Step", 60, () =>
 
 var distancesField = typeof(SlamSimulator).GetField("_mapDistances", BindingFlags.Instance | BindingFlags.NonPublic)!;
 var distances = (double[])distancesField.GetValue(simulator)!;
-var rebuildDistanceField = typeof(SlamSimulator).GetMethod("RebuildDistanceField", BindingFlags.Instance | BindingFlags.NonPublic)!;
-var generateScan = typeof(SlamSimulator).GetMethod("GenerateScan", BindingFlags.Instance | BindingFlags.NonPublic)!;
 var currentScan = simulator.CurrentScan;
 var estimatedPose = simulator.EstimatedPose;
 
-Measure("GenerateScan (180 raios)", 100, () => generateScan.Invoke(simulator, [estimatedPose]));
-Measure("RebuildDistanceField", 20, () => rebuildDistanceField.Invoke(simulator, null));
+Measure("GenerateScan (180 raios)", 2000, () => simulator.GenerateScan(estimatedPose));
+Measure("RebuildDistanceField", 20, simulator.RebuildDistanceField);
 
 var externalScan = new PointF[currentScan.Count];
 for (var i = 0; i < externalScan.Length; i++)
@@ -190,6 +198,36 @@ Measure("MapCanvas.Render (histórico de laser recriado)", 5, () =>
     canvas.ResetLaserHistory();
     canvas.Render(renderGraphics, renderSize);
 });
+var panField = typeof(MapCanvas).GetField("_panOffset", BindingFlags.Instance | BindingFlags.NonPublic)!;
+Measure("MapCanvas.Render (pan)", 30, () =>
+{
+    var pan = (PointF)panField.GetValue(canvas)!;
+    panField.SetValue(canvas, new PointF(pan.X + 5f, pan.Y));
+    canvas.Render(renderGraphics, renderSize);
+});
+
+var denseWalls = new PointF[6000];
+for (var i = 0; i < denseWalls.Length; i++)
+{
+    denseWalls[i] = new PointF(-5f + i % 100 * 0.1f, 4f - i / 100 * 0.13f);
+}
+
+var denseTemporary = new PointF[2000];
+for (var i = 0; i < denseTemporary.Length; i++)
+{
+    denseTemporary[i] = new PointF(-4f + i % 50 * 0.16f, 3f - i / 50 * 0.15f);
+}
+
+using var denseCanvas = new MapCanvas
+{
+    WallPoints = denseWalls,
+    TemporaryPoints = denseTemporary,
+    LaserCells = renderSimulator.LaserCells,
+    CurrentScan = renderSimulator.CurrentScan,
+    RobotPose = renderSimulator.EstimatedPose,
+    ScanPose = renderSimulator.EstimatedPose
+};
+Measure("MapCanvas.Render (mapa denso)", 30, () => denseCanvas.Render(renderGraphics, renderSize));
 
 static string BuildPayload()
 {

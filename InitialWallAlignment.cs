@@ -14,6 +14,38 @@ internal static class InitialWallAlignment
     private const double RefineStep = Math.PI / 720;
     private const double RefineBin = 0.03;
 
+    [ThreadStatic]
+    private static PointF[]? _sampleBuffer;
+
+    [ThreadStatic]
+    private static SearchScratch? _cachedScratch;
+
+    private static PointF[] RentSampleBuffer(int sampleCount)
+    {
+        var buffer = _sampleBuffer;
+        if (buffer is null || buffer.Length != sampleCount)
+        {
+            buffer = new PointF[sampleCount];
+            _sampleBuffer = buffer;
+        }
+
+        return buffer;
+    }
+
+    private static SearchScratch RentScratch(PointF[] sampled)
+    {
+        var cached = _cachedScratch;
+        if (cached is null)
+        {
+            cached = new SearchScratch(sampled);
+            _cachedScratch = cached;
+            return cached;
+        }
+
+        cached.Prepare(sampled);
+        return cached;
+    }
+
     public static bool TryFindRotation(IReadOnlyList<PointF> points, out double rotation)
     {
         rotation = 0;
@@ -24,13 +56,13 @@ internal static class InitialWallAlignment
 
         var stride = Math.Max(1, (points.Count + MaximumSamples - 1) / MaximumSamples);
         var sampleCount = (points.Count + stride - 1) / stride;
-        var sampled = new PointF[sampleCount];
+        var sampled = RentSampleBuffer(sampleCount);
         for (var i = 0; i < sampleCount; i++)
         {
             sampled[i] = points[i * stride];
         }
 
-        var scratch = new SearchScratch(sampled);
+        var scratch = RentScratch(sampled);
         var bestScore = 0;
         var bestError = double.PositiveInfinity;
         for (var step = 0; step < AngleSteps; step++)
@@ -145,16 +177,17 @@ internal static class InitialWallAlignment
 
     private sealed class SearchScratch
     {
-        private readonly int _offset;
-        private readonly int _refineOffset;
-        private readonly double[] _rotatedX;
-        private readonly double[] _rotatedY;
-        private readonly double[] _columns;
-        private readonly double[] _rows;
-        private readonly bool[] _columnPresent;
-        private readonly bool[] _rowPresent;
-        private readonly int[] _columnTouched;
-        private readonly int[] _rowTouched;
+        private int _offset;
+        private int _refineOffset;
+        private int _sampleCount;
+        private double[] _rotatedX = [];
+        private double[] _rotatedY = [];
+        private double[] _columns = [];
+        private double[] _rows = [];
+        private bool[] _columnPresent = [];
+        private bool[] _rowPresent = [];
+        private int[] _columnTouched = [];
+        private int[] _rowTouched = [];
         private readonly List<double> _positions = new(MaximumSamples);
         private int _columnTouchedCount;
         private int _rowTouchedCount;
@@ -162,51 +195,78 @@ internal static class InitialWallAlignment
 
         public SearchScratch(PointF[] sampled)
         {
+            Prepare(sampled);
+        }
+
+        public void Prepare(PointF[] sampled)
+        {
+            if (_rotatedX.Length > 0)
+            {
+                BeginAngle();
+            }
+
+            _columnTouchedCount = 0;
+            _rowTouchedCount = 0;
+            _sampleCount = sampled.Length;
+            if (_rotatedX.Length < _sampleCount)
+            {
+                _rotatedX = new double[_sampleCount];
+                _rotatedY = new double[_sampleCount];
+            }
+
             var maxAbs = 0d;
-            for (var i = 0; i < sampled.Length; i++)
+            for (var i = 0; i < _sampleCount; i++)
             {
                 maxAbs = Math.Max(maxAbs, Math.Max(Math.Abs(sampled[i].X), Math.Abs(sampled[i].Y)));
             }
 
-            _rotatedX = new double[sampled.Length];
-            _rotatedY = new double[sampled.Length];
             var maxCoordinate = maxAbs * Math.Sqrt(2);
-            _offset = (int)Math.Ceiling(maxCoordinate / DistanceBin) + 2;
-            var bins = _offset * 2 + 1;
-            Horizontal = new Line[bins];
-            Vertical = new Line[bins];
-            HorizontalTouched = new int[bins];
-            VerticalTouched = new int[bins];
-            HorizontalWalls = new int[bins];
-            VerticalWalls = new int[bins];
-            HorizontalRuns = new List<(double Start, double End)>[bins];
-            VerticalRuns = new List<(double Start, double End)>[bins];
-            HorizontalRunStamp = new int[bins];
-            VerticalRunStamp = new int[bins];
+            var offset = (int)Math.Ceiling(maxCoordinate / DistanceBin) + 2;
+            if (offset > _offset)
+            {
+                _offset = offset;
+                var bins = _offset * 2 + 1;
+                Horizontal = new Line[bins];
+                Vertical = new Line[bins];
+                HorizontalTouched = new int[bins];
+                VerticalTouched = new int[bins];
+                HorizontalWalls = new int[bins];
+                VerticalWalls = new int[bins];
+                HorizontalRuns = new List<(double Start, double End)>[bins];
+                VerticalRuns = new List<(double Start, double End)>[bins];
+                HorizontalRunStamp = new int[bins];
+                VerticalRunStamp = new int[bins];
+                HorizontalTouchedCount = 0;
+                VerticalTouchedCount = 0;
+            }
 
-            _refineOffset = (int)Math.Ceiling(maxCoordinate / RefineBin) + 4;
-            var refineBins = _refineOffset * 2 + 2;
-            _columns = new double[refineBins];
-            _rows = new double[refineBins];
-            _columnPresent = new bool[refineBins];
-            _rowPresent = new bool[refineBins];
-            _columnTouched = new int[refineBins];
-            _rowTouched = new int[refineBins];
+            var refineOffset = (int)Math.Ceiling(maxCoordinate / RefineBin) + 4;
+            if (refineOffset > _refineOffset)
+            {
+                _refineOffset = refineOffset;
+                var refineBins = _refineOffset * 2 + 2;
+                _columns = new double[refineBins];
+                _rows = new double[refineBins];
+                _columnPresent = new bool[refineBins];
+                _rowPresent = new bool[refineBins];
+                _columnTouched = new int[refineBins];
+                _rowTouched = new int[refineBins];
+            }
         }
 
         public int Offset => _offset;
-        public Line[] Horizontal { get; }
-        public Line[] Vertical { get; }
-        public int[] HorizontalTouched { get; }
-        public int[] VerticalTouched { get; }
-        public int[] HorizontalWalls { get; }
-        public int[] VerticalWalls { get; }
+        public Line[] Horizontal { get; private set; } = [];
+        public Line[] Vertical { get; private set; } = [];
+        public int[] HorizontalTouched { get; private set; } = [];
+        public int[] VerticalTouched { get; private set; } = [];
+        public int[] HorizontalWalls { get; private set; } = [];
+        public int[] VerticalWalls { get; private set; } = [];
         public int HorizontalTouchedCount { get; private set; }
         public int VerticalTouchedCount { get; private set; }
-        private List<(double Start, double End)>[] HorizontalRuns { get; }
-        private List<(double Start, double End)>[] VerticalRuns { get; }
-        private int[] HorizontalRunStamp { get; }
-        private int[] VerticalRunStamp { get; }
+        private List<(double Start, double End)>[] HorizontalRuns { get; set; } = [];
+        private List<(double Start, double End)>[] VerticalRuns { get; set; } = [];
+        private int[] HorizontalRunStamp { get; set; } = [];
+        private int[] VerticalRunStamp { get; set; } = [];
 
         public void BeginAngle()
         {
@@ -355,8 +415,7 @@ internal static class InitialWallAlignment
         {
             var positions = _positions;
             positions.Clear();
-            var sampleCount = _rotatedX.Length;
-            for (var i = 0; i < sampleCount; i++)
+            for (var i = 0; i < _sampleCount; i++)
             {
                 var x = _rotatedX[i];
                 var y = _rotatedY[i];

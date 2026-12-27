@@ -24,6 +24,19 @@ internal sealed class SlamSimulator
     private const double StepDistance = 0.045;
     private const double TurnAngle = 0.09;
     private static readonly int MatchRadiusCells = (int)Math.Ceiling(MatchDistance / GridResolution);
+    private static readonly int[] DistanceSquaredOffsets = CreateDistanceSquaredOffsets();
+
+    private static int[] CreateDistanceSquaredOffsets()
+    {
+        var offsets = new int[MatchRadiusCells * 2 + 1];
+        for (var i = 0; i < offsets.Length; i++)
+        {
+            var offset = i - MatchRadiusCells;
+            offsets[i] = offset * offset;
+        }
+
+        return offsets;
+    }
 
     private static readonly PointF[] TwoRoomRoute =
     [
@@ -147,6 +160,10 @@ internal sealed class SlamSimulator
     private int[] _endpointX = new int[RayCount];
     private int[] _endpointY = new int[RayCount];
     private bool _mapListsDirty;
+    private int _removedMinX;
+    private int _removedMinY;
+    private int _removedMaxX;
+    private int _removedMaxY;
     private int _scanStamp;
 
     private DistanceLineScratch? _columnScratch;
@@ -509,7 +526,7 @@ internal sealed class SlamSimulator
             WrapAngle(pose.Theta + relative.Theta));
     }
 
-    private PointF[] GenerateScan(Pose2D pose)
+    internal PointF[] GenerateScan(Pose2D pose)
     {
         var returns = new PointF[RayCount];
         var count = 0;
@@ -661,21 +678,23 @@ internal sealed class SlamSimulator
             AddLaserCells(originX, originY, _endpointX[i], _endpointY[i], stamp);
         }
 
-        if (added)
-        {
-            _mapListsDirty = true;
-        }
-
         var removed = false;
         if (_mapListsDirty)
         {
             removed = RebuildMapLists();
             _mapListsDirty = false;
         }
+        else if (added)
+        {
+            AppendAddedCellsToMapLists();
+        }
 
         if (removed)
         {
-            RebuildDistanceField();
+            if (!RebuildDistanceFieldForRemovedCells() && added)
+            {
+                UpdateDistanceFieldForAddedCells();
+            }
         }
         else if (added)
         {
@@ -683,9 +702,41 @@ internal sealed class SlamSimulator
         }
     }
 
+    private void AppendAddedCellsToMapLists()
+    {
+        foreach (var index in _addedCells)
+        {
+            if (_confidence[index] == 0)
+            {
+                continue;
+            }
+
+            var x = index % GridWidth;
+            var y = index / GridWidth;
+            var point = new PointF(
+                (float)(GridOriginX + x * GridResolution),
+                (float)(GridOriginY + y * GridResolution));
+            _mapPoints.Add(point);
+            if (_confidence[index] >= FixedWallConfidence)
+            {
+                _wallPoints.Add(point);
+            }
+            else
+            {
+                _temporaryPoints.Add(point);
+            }
+        }
+    }
+
     // Adding a site can only lower distances within MatchDistance, so the full transform is not needed.
     private void UpdateDistanceFieldForAddedCells()
     {
+        if (_addedCells.Count == 0)
+        {
+            return;
+        }
+
+        var offsets = DistanceSquaredOffsets;
         foreach (var index in _addedCells)
         {
             var centerX = index % GridWidth;
@@ -697,11 +748,17 @@ internal sealed class SlamSimulator
             for (var y = minY; y <= maxY; y++)
             {
                 var dy = y - centerY;
+                var dySquared = dy * dy;
+                if (dySquared * GridResolution * GridResolution >= MatchDistanceSquared)
+                {
+                    continue;
+                }
+
                 var rowStart = y * GridWidth;
                 for (var x = minX; x <= maxX; x++)
                 {
-                    var dx = x - centerX;
-                    var distance = (dx * dx + dy * dy) * GridResolution * GridResolution;
+                    var distance =
+                        (offsets[x - centerX + MatchRadiusCells] + dySquared) * GridResolution * GridResolution;
                     var position = rowStart + x;
                     if (distance < _mapDistances[position])
                     {
@@ -710,6 +767,96 @@ internal sealed class SlamSimulator
                 }
             }
         }
+    }
+
+    // Removing a cell can only raise distances within MatchDistance of it, so only that area is recomputed.
+    // Returns true when the full distance field was rebuilt instead of the local region.
+    private bool RebuildDistanceFieldForRemovedCells()
+    {
+        if (_occupiedCells.Count == 0)
+        {
+            Array.Fill(_mapDistances, MatchDistanceSquared);
+            return true;
+        }
+
+        var margin = MatchRadiusCells;
+        var updateX0 = Math.Max(0, _removedMinX - margin);
+        var updateX1 = Math.Min(GridWidth - 1, _removedMaxX + margin);
+        var updateY0 = Math.Max(0, _removedMinY - margin);
+        var updateY1 = Math.Min(GridHeight - 1, _removedMaxY + margin);
+        var regionX0 = Math.Max(0, _removedMinX - 2 * margin);
+        var regionX1 = Math.Min(GridWidth - 1, _removedMaxX + 2 * margin);
+        var regionY0 = Math.Max(0, _removedMinY - 2 * margin);
+        var regionY1 = Math.Min(GridHeight - 1, _removedMaxY + 2 * margin);
+        var regionWidth = regionX1 - regionX0 + 1;
+        var regionHeight = regionY1 - regionY0 + 1;
+        if (regionWidth * regionHeight > GridWidth * GridHeight / 2)
+        {
+            RebuildDistanceField();
+            return true;
+        }
+
+        // The row pass is the 1D squared distance to the nearest occupied cell of each row in the region.
+        for (var y = regionY0; y <= regionY1; y++)
+        {
+            var rowStart = y * GridWidth;
+            var last = -1;
+            for (var x = regionX0; x <= regionX1; x++)
+            {
+                if (_confidence[rowStart + x] > 0)
+                {
+                    last = x;
+                    _distanceTransform[rowStart + x] = 0;
+                }
+                else if (last >= 0)
+                {
+                    var distance = x - last;
+                    _distanceTransform[rowStart + x] = distance * distance;
+                }
+                else
+                {
+                    _distanceTransform[rowStart + x] = DistanceTransformFar;
+                }
+            }
+
+            last = -1;
+            for (var x = regionX1; x >= regionX0; x--)
+            {
+                if (_confidence[rowStart + x] > 0)
+                {
+                    last = x;
+                }
+                else if (last >= 0)
+                {
+                    var distance = last - x;
+                    var value = distance * distance;
+                    if (value < _distanceTransform[rowStart + x])
+                    {
+                        _distanceTransform[rowStart + x] = value;
+                    }
+                }
+            }
+        }
+
+        var scratch = _columnScratch ??= new DistanceLineScratch(GridHeight);
+        for (var x = updateX0; x <= updateX1; x++)
+        {
+            var input = scratch.Input;
+            for (var y = 0; y < regionHeight; y++)
+            {
+                input[y] = _distanceTransform[(regionY0 + y) * GridWidth + x];
+            }
+
+            TransformDistanceLine(input, regionHeight, scratch.Output, scratch.V, scratch.Z);
+            var output = scratch.Output;
+            for (var y = updateY0; y <= updateY1; y++)
+            {
+                var distance = output[y - regionY0] * GridResolution * GridResolution;
+                _mapDistances[y * GridWidth + x] = distance > MatchDistanceSquared ? MatchDistanceSquared : distance;
+            }
+        }
+
+        return false;
     }
 
     private void CreditHit(int index, int stamp)
@@ -780,19 +927,21 @@ internal sealed class SlamSimulator
                     _laserCells.Add(index);
                 }
 
-                var clearanceX = (endX - x) * GridResolution;
-                var clearanceY = (endY - y) * GridResolution;
-                if (clearanceX * clearanceX + clearanceY * clearanceY > FreeSpaceEndpointClearanceSquared &&
-                    _confidence[index] > 0 &&
+                if (_confidence[index] > 0 &&
                     _lastHitStamp[index] != stamp &&
                     _lastFreeStamp[index] != stamp)
                 {
-                    _lastFreeStamp[index] = stamp;
-                    var confidence = _confidence[index];
-                    _confidence[index] = (byte)(confidence - 1);
-                    if (confidence == FixedWallConfidence || confidence == 1)
+                    var clearanceX = (endX - x) * GridResolution;
+                    var clearanceY = (endY - y) * GridResolution;
+                    if (clearanceX * clearanceX + clearanceY * clearanceY > FreeSpaceEndpointClearanceSquared)
                     {
-                        _mapListsDirty = true;
+                        _lastFreeStamp[index] = stamp;
+                        var confidence = _confidence[index];
+                        _confidence[index] = (byte)(confidence - 1);
+                        if (confidence == FixedWallConfidence || confidence == 1)
+                        {
+                            _mapListsDirty = true;
+                        }
                     }
                 }
             }
@@ -816,12 +965,38 @@ internal sealed class SlamSimulator
     {
         var write = 0;
         var removed = 0;
+        var removedMinX = int.MaxValue;
+        var removedMinY = int.MaxValue;
+        var removedMaxX = -1;
+        var removedMaxY = -1;
         for (var read = 0; read < _occupiedCells.Count; read++)
         {
             var index = _occupiedCells[read];
             if (_confidence[index] == 0)
             {
                 removed++;
+                var x = index % GridWidth;
+                var y = index / GridWidth;
+                if (x < removedMinX)
+                {
+                    removedMinX = x;
+                }
+
+                if (x > removedMaxX)
+                {
+                    removedMaxX = x;
+                }
+
+                if (y < removedMinY)
+                {
+                    removedMinY = y;
+                }
+
+                if (y > removedMaxY)
+                {
+                    removedMaxY = y;
+                }
+
                 continue;
             }
 
@@ -831,6 +1006,14 @@ internal sealed class SlamSimulator
         if (write < _occupiedCells.Count)
         {
             _occupiedCells.RemoveRange(write, _occupiedCells.Count - write);
+        }
+
+        if (removed > 0)
+        {
+            _removedMinX = removedMinX;
+            _removedMinY = removedMinY;
+            _removedMaxX = removedMaxX;
+            _removedMaxY = removedMaxY;
         }
 
         RemovedObstacleCells += removed;
@@ -858,7 +1041,7 @@ internal sealed class SlamSimulator
         return removed > 0;
     }
 
-    private void RebuildDistanceField()
+    internal void RebuildDistanceField()
     {
         if (_occupiedCells.Count == 0)
         {

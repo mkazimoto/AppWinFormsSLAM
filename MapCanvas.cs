@@ -32,6 +32,11 @@ internal sealed class MapCanvas : Control
     private readonly Bitmap _laserHistory = new(
         SlamSimulator.GridWidth, SlamSimulator.GridHeight, PixelFormat.Format32bppArgb);
     private IReadOnlyList<int> _laserCells = Array.Empty<int>();
+    private Bitmap? _scaledHistory;
+    private float _scaledHistoryScale = float.NaN;
+    private int _scaledHistoryLaserCount = -1;
+    private string? _robotLabel;
+    private SizeF _robotLabelSize;
     private Bitmap? _baseLayer;
     private bool _baseLayerDirty = true;
     private int _baseLayerLaserCount = -1;
@@ -60,6 +65,7 @@ internal sealed class MapCanvas : Control
         Dock = DockStyle.Fill;
         MinimumSize = new Size(400, 300);
         TabStop = true;
+        ResetLaserHistory();
     }
 
     public IReadOnlyList<PointF> WallPoints { get; set; } = Array.Empty<PointF>();
@@ -74,6 +80,7 @@ internal sealed class MapCanvas : Control
             {
                 _laserCells = value;
                 _drawnLaserCells = 0;
+                _scaledHistoryLaserCount = -1;
                 _baseLayerDirty = true;
             }
         }
@@ -148,8 +155,9 @@ internal sealed class MapCanvas : Control
     public void ResetLaserHistory()
     {
         using var graphics = Graphics.FromImage(_laserHistory);
-        graphics.Clear(Color.Transparent);
+        graphics.Clear(Color.FromArgb(0, 0, 0, 0));
         _drawnLaserCells = 0;
+        _scaledHistoryLaserCount = -1;
         _baseLayerDirty = true;
     }
 
@@ -230,6 +238,7 @@ internal sealed class MapCanvas : Control
         if (disposing)
         {
             _laserHistory.Dispose();
+            _scaledHistory?.Dispose();
             _baseLayer?.Dispose();
             _legendPath?.Dispose();
             _headingPen?.Dispose();
@@ -329,18 +338,39 @@ internal sealed class MapCanvas : Control
         }
 
         var cellSize = (float)SlamSimulator.GridResolution * scale;
+        var width = (int)Math.Ceiling(SlamSimulator.GridWidth * cellSize);
+        var height = (int)Math.Ceiling(SlamSimulator.GridHeight * cellSize);
+        if (width <= 0 || height <= 0)
+        {
+            return;
+        }
+
+        if (_scaledHistory is null || _scaledHistory.Width != width || _scaledHistory.Height != height)
+        {
+            _scaledHistory?.Dispose();
+            _scaledHistory = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+            _scaledHistoryScale = float.NaN;
+        }
+
+        if (_scaledHistoryScale != scale || _scaledHistoryLaserCount != _drawnLaserCells)
+        {
+            using (var scaled = Graphics.FromImage(_scaledHistory))
+            {
+                scaled.Clear(Color.FromArgb(0, 0, 0, 0));
+                scaled.CompositingMode = CompositingMode.SourceCopy;
+                scaled.InterpolationMode = InterpolationMode.NearestNeighbor;
+                scaled.PixelOffsetMode = PixelOffsetMode.Half;
+                scaled.DrawImage(_laserHistory, new Rectangle(0, 0, width, height));
+            }
+
+            _scaledHistoryScale = scale;
+            _scaledHistoryLaserCount = _drawnLaserCells;
+        }
+
         var left = center.X + (float)SlamSimulator.GridOriginX * scale - cellSize / 2;
         var top = center.Y - (float)(SlamSimulator.GridOriginY +
             (SlamSimulator.GridHeight - 1) * SlamSimulator.GridResolution) * scale - cellSize / 2;
-        var bounds = new RectangleF(
-            left, top, SlamSimulator.GridWidth * cellSize, SlamSimulator.GridHeight * cellSize);
-        var interpolation = graphics.InterpolationMode;
-        var pixelOffset = graphics.PixelOffsetMode;
-        graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
-        graphics.PixelOffsetMode = PixelOffsetMode.Half;
-        graphics.DrawImage(_laserHistory, bounds);
-        graphics.InterpolationMode = interpolation;
-        graphics.PixelOffsetMode = pixelOffset;
+        graphics.DrawImageUnscaled(_scaledHistory, (int)Math.Round(left), (int)Math.Round(top));
     }
 
     private void DrawScan(Graphics graphics, PointF center, float scale)
@@ -348,6 +378,8 @@ internal sealed class MapCanvas : Control
         var origin = ToScreen(RobotPose.X, RobotPose.Y, center, scale);
         var c = Math.Cos(ScanPose.Theta);
         var s = Math.Sin(ScanPose.Theta);
+        var smoothingMode = graphics.SmoothingMode;
+        graphics.SmoothingMode = SmoothingMode.None;
         foreach (var point in CurrentScan)
         {
             var worldX = ScanPose.X + c * point.X - s * point.Y;
@@ -355,6 +387,8 @@ internal sealed class MapCanvas : Control
             var screen = ToScreen(worldX, worldY, center, scale);
             graphics.DrawLine(ScanPen, origin, screen);
         }
+
+        graphics.SmoothingMode = smoothingMode;
     }
 
     private void DrawRobot(Graphics graphics, PointF center, float scale, Size size)
@@ -379,7 +413,13 @@ internal sealed class MapCanvas : Control
         var bodyRadius = 0.16f * robotScale;
         var haloRadius = 0.26f * robotScale;
         var label = $"Robo: X {RobotPose.X:F2} m  Y {RobotPose.Y:F2} m";
-        var labelSize = graphics.MeasureString(label, RobotLabelFont);
+        if (_robotLabel != label)
+        {
+            _robotLabel = label;
+            _robotLabelSize = graphics.MeasureString(label, RobotLabelFont);
+        }
+
+        var labelSize = _robotLabelSize;
         var labelX = Math.Clamp(position.X + haloRadius + 4, 0, Math.Max(0, size.Width - labelSize.Width - 8));
         var labelY = Math.Clamp(position.Y + haloRadius + 4, 0, Math.Max(0, size.Height - labelSize.Height - 4));
         graphics.DrawEllipse(RobotHaloPen, position.X - haloRadius, position.Y - haloRadius, haloRadius * 2, haloRadius * 2);

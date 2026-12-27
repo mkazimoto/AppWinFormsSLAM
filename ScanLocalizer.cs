@@ -25,6 +25,21 @@ internal static class ScanLocalizer
     private const double SymmetryCostTolerance = 0.0005;
     private static readonly int FullRotationSteps = (int)Math.Round(2 * Math.PI / AngleStep);
 
+    [ThreadStatic]
+    private static SearchScratch? _cachedScratch;
+
+    private static SearchScratch RentScratch(int sampleCount)
+    {
+        var cached = _cachedScratch;
+        if (cached is null || cached.CellX.Length != sampleCount)
+        {
+            cached = new SearchScratch(sampleCount);
+            _cachedScratch = cached;
+        }
+
+        return cached;
+    }
+
     // The map is never changed here: the pose must fit the walls, not the other way around.
     public static bool TryLocate(
         IReadOnlyList<PointF> scan, Pose2D previous, double[] distances, out Pose2D pose, out double error)
@@ -38,13 +53,13 @@ internal static class ScanLocalizer
 
         var stride = (scan.Count + MaximumSamples - 1) / MaximumSamples;
         var sampleCount = (scan.Count + stride - 1) / stride;
-        var samples = new PointF[sampleCount];
+        var scratch = RentScratch(sampleCount);
+        var samples = scratch.Samples;
         for (var i = 0; i < sampleCount; i++)
         {
             samples[i] = scan[i * stride];
         }
 
-        var scratch = new SearchScratch(sampleCount);
         var angles = scratch.Angles;
 
         // Tracking looks near the previous heading first, so the corner search only runs when needed.
@@ -389,6 +404,7 @@ internal static class ScanLocalizer
     {
         public SearchScratch(int sampleCount)
         {
+            Samples = new PointF[sampleCount];
             CellX = new int[sampleCount];
             CellY = new int[sampleCount];
             for (var quadrant = 0; quadrant < QuadrantPool.Length; quadrant++)
@@ -397,6 +413,7 @@ internal static class ScanLocalizer
             }
         }
 
+        public PointF[] Samples { get; }
         public double[] Angles { get; } = new double[FullRotationSteps];
         public int[] CellX { get; }
         public int[] CellY { get; }
