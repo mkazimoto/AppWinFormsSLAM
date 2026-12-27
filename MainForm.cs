@@ -52,7 +52,7 @@ internal sealed class MainForm : Form
         _storage = storage;
         _serialSettingsStorage = serialSettingsStorage;
         _serialSettings = _serialSettingsStorage.Load();
-        Text = "LDS-01RR | Mapeamento SLAM 2D";
+        Text = "LDS-01RR | Mapeamento e Localização Simultâneos -SLAM 2D";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(900, 620);
         Size = new Size(1200, 800);
