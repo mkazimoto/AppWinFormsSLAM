@@ -820,12 +820,18 @@ foreach (var map in Enum.GetValues<SimulatedMap>())
     cleanupSimulator.StartCleanup(coveragePlan.Path);
     Require(cleanupSimulator.IsCleaning && !cleanupSimulator.IsCleaningComplete && cleanupSimulator.IsComplete,
         $"Starting cleanup on the saved {map} map must keep the map complete.");
+    Require(cleanupSimulator.CleanupTraversedPoints == 1,
+        $"Starting cleanup on the saved {map} map must report only the start point as traversed, got {cleanupSimulator.CleanupTraversedPoints}.");
     var cleanupSteps = 0;
     var cleanupLostSteps = 0;
+    var cleanupTraversedPoints = cleanupSimulator.CleanupTraversedPoints;
     while (cleanupSimulator.IsCleaning && cleanupSteps < 20000)
     {
         cleanupSimulator.StepCleanup();
         cleanupSteps++;
+        Require(cleanupSimulator.CleanupTraversedPoints >= cleanupTraversedPoints,
+            $"Cleanup of {map} must not reduce the traversed points, went from {cleanupTraversedPoints} to {cleanupSimulator.CleanupTraversedPoints}.");
+        cleanupTraversedPoints = cleanupSimulator.CleanupTraversedPoints;
         if (cleanupSimulator.IsLocalizationLost)
         {
             cleanupLostSteps++;
@@ -837,6 +843,8 @@ foreach (var map in Enum.GetValues<SimulatedMap>())
 
     Require(cleanupSimulator.IsCleaningComplete && !cleanupSimulator.IsCleaning && cleanupSimulator.IsComplete,
         $"Cleanup of {map} must complete along the planned path, ended after {cleanupSteps} steps.");
+    Require(cleanupSimulator.CleanupTraversedPoints == coveragePlan.Path.Count,
+        $"Completed cleanup of {map} must report the whole path as traversed, got {cleanupSimulator.CleanupTraversedPoints} of {coveragePlan.Path.Count}.");
     var cleanupReturnDistance = Math.Sqrt(
         Math.Pow(cleanupSimulator.EstimatedPose.X - originPose.X, 2) +
         Math.Pow(cleanupSimulator.EstimatedPose.Y - originPose.Y, 2));
@@ -858,6 +866,19 @@ foreach (var map in Enum.GetValues<SimulatedMap>())
         catch (ArgumentException)
         {
         }
+
+        cleanupSimulator.StartCleanup(coveragePlan.Path);
+        for (var step = 0; step < 20 && cleanupSimulator.IsCleaning; step++)
+        {
+            cleanupSimulator.StepCleanup();
+        }
+
+        var partialTraversedPoints = cleanupSimulator.CleanupTraversedPoints;
+        Require(partialTraversedPoints >= 1 && partialTraversedPoints < coveragePlan.Path.Count,
+            $"Pausing cleanup must keep the partial progress, got {partialTraversedPoints} of {coveragePlan.Path.Count} points.");
+        cleanupSimulator.StopCleanup();
+        Require(cleanupSimulator.CleanupTraversedPoints == partialTraversedPoints,
+            "Stopping cleanup must preserve the traversed points.");
     }
 }
 

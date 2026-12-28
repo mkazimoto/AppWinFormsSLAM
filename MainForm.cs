@@ -788,6 +788,7 @@ internal sealed class MainForm : Form
         _mapCanvas.TemporaryPoints = _simulator.TemporaryPoints;
         _mapCanvas.LaserCells = _simulator.LaserCells;
         _mapCanvas.PlannedPath = _plannedPath;
+        _mapCanvas.PlannedPathTraversedPoints = _simulator.CleanupTraversedPoints;
         // Beams from an unknown pose would be drawn rotated over the map.
         _mapCanvas.CurrentScan = _simulator.IsLocalizationLost ? Array.Empty<PointF>() : _simulator.CurrentScan;
         _mapCanvas.ScanPose = _simulator.EstimatedPose;

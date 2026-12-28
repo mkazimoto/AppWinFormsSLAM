@@ -199,6 +199,12 @@ internal sealed class SlamSimulator
     public bool IsNavigationComplete { get; private set; }
     public bool IsCleaning { get; private set; }
     public bool IsCleaningComplete { get; private set; }
+
+    // Leading points of the cleanup path the robot has already reached.
+    public int CleanupTraversedPoints => _cleanupPath.Length == 0
+        ? 0
+        : Math.Min(_nextCleanupPoint + (IsCleaningComplete ? 1 : 0), _cleanupPath.Length);
+
     public int BeamCount { get; private set; } = LidarBeamSettings.Default;
 
     public void SetBeamCount(int beamCount)

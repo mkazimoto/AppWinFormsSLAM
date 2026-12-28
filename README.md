@@ -36,7 +36,7 @@ dotnet run -c Release --project .\verification\PerformanceProbe\PerformanceProbe
 ## Como usar
 
 - **Iniciar**: inicia a movimentação e o mapeamento. Com um mapa salvo carregado (restaurado ao abrir o aplicativo, ao selecionar o ambiente ou após concluir o mapeamento), o botão continua habilitado e inicia a navegação do robô pelo mapa salvo: ele percorre a rota do ambiente usando a localização contra o mapa restaurado, sem alterar o mapa, e retorna ao ponto de origem (onde o mapeamento começou). Ao final, o botão volta a **Iniciar** e a navegação pode ser repetida.
-- **Limpeza**: habilitado quando há um mapa salvo carregado no simulador (restaurado ao abrir o aplicativo, ao selecionar o ambiente ou após concluir o mapeamento) e o modo USB está desconectado. Ao clicar, planeja um percurso em faixas paralelas que cobre toda a área livre alcançável do mapa e retorna ao ponto de origem, e faz o robô percorrê-lo usando a localização contra o mapa salvo, sem alterar o mapa nem o arquivo salvo. Durante a execução, o botão vira **Parar limpeza** e **Iniciar/Pausar** pausa e continua a limpeza. O percurso planejado permanece visível no mapa até **Reiniciar** ou trocar de mapa.
+- **Limpeza**: habilitado quando há um mapa salvo carregado no simulador (restaurado ao abrir o aplicativo, ao selecionar o ambiente ou após concluir o mapeamento) e o modo USB está desconectado. Ao clicar, planeja um percurso em faixas paralelas que cobre toda a área livre alcançável do mapa e retorna ao ponto de origem, e faz o robô percorrê-lo usando a localização contra o mapa salvo, sem alterar o mapa nem o arquivo salvo. Durante a execução, o botão vira **Parar limpeza** e **Iniciar/Pausar** pausa e continua a limpeza. O trecho do percurso já percorrido pelo robô é exibido em vermelho e o restante em azul-claro; o percurso permanece visível no mapa até **Reiniciar** ou trocar de mapa.
 - **Pausar / Continuar**: pausa ou retoma o mapeamento, a navegação pelo mapa salvo ou a limpeza pelo percurso planejado.
 - **Reiniciar**: apaga o arquivo salvo do ambiente selecionado e reinicia a posição, a rota e o mapa com uma nova varredura inicial.
 - **Mapa**: seleciona um dos ambientes de exemplo. Ao trocar de ambiente, a simulação para e o mapa concluído salvo desse ambiente é restaurado, se existir. Um mapeamento incompleto é descartado.
@@ -68,8 +68,8 @@ Na visualização:
 - **Cinza-claro**: áreas percorridas pelos feixes das varreduras já registradas.
 - **Branco**: feixes da varredura LIDAR atual.
 - **Verde**: posição estimada do robô, com contorno preto.
-- **Vermelho**: seta indicando a orientação do robô.
-- **Azul-claro**: caminho planejado para a limpeza, cobrindo as áreas livres e retornando à origem.
+- **Vermelho**: seta indicando a orientação do robô e trecho do caminho de limpeza já percorrido.
+- **Azul-claro**: caminho planejado para a limpeza, cobrindo as áreas livres e retornando à origem; o trecho percorrido passa a ser exibido em vermelho.
 
 A barra inferior mostra a pose estimada (X e Y em metros e orientação em graus), o número de varreduras, o tamanho do mapa em pontos e o erro de correspondência em metros quadrados.
 

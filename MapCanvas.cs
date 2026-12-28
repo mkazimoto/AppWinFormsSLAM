@@ -23,6 +23,12 @@ internal sealed class MapCanvas : Control
         StartCap = LineCap.Round,
         EndCap = LineCap.Round
     };
+    private static readonly Pen TraversedPathPen = new(Color.Red, 2.5f)
+    {
+        LineJoin = LineJoin.Round,
+        StartCap = LineCap.Round,
+        EndCap = LineCap.Round
+    };
     private static readonly SolidBrush RobotBodyBrush = new(Color.FromArgb(98, 220, 140));
     private static readonly Pen RobotHaloPen = new(Color.FromArgb(150, 98, 220, 140), 3);
     private static readonly Pen RobotOutlinePen = new(Color.Black, 2);
@@ -40,6 +46,8 @@ internal sealed class MapCanvas : Control
     private IReadOnlyList<int> _laserCells = Array.Empty<int>();
     private IReadOnlyList<PointF> _plannedPath = Array.Empty<PointF>();
     private PointF[] _plannedPathScreen = Array.Empty<PointF>();
+    private PointF[] _traversedPathScreen = Array.Empty<PointF>();
+    private int _plannedPathTraversedPoints;
     private Bitmap? _scaledHistory;
     private float _scaledHistoryScale = float.NaN;
     private int _scaledHistoryLaserCount = -1;
@@ -106,6 +114,19 @@ internal sealed class MapCanvas : Control
             if (!ReferenceEquals(_plannedPath, value))
             {
                 _plannedPath = value;
+                Invalidate();
+            }
+        }
+    }
+
+    public int PlannedPathTraversedPoints
+    {
+        get => _plannedPathTraversedPoints;
+        set
+        {
+            if (_plannedPathTraversedPoints != value)
+            {
+                _plannedPathTraversedPoints = value;
                 Invalidate();
             }
         }
@@ -414,6 +435,21 @@ internal sealed class MapCanvas : Control
         }
 
         graphics.DrawLines(PlannedPathPen, _plannedPathScreen);
+
+        var traversed = Math.Clamp(_plannedPathTraversedPoints, 0, _plannedPath.Count);
+        if (traversed == 0)
+        {
+            return;
+        }
+
+        if (_traversedPathScreen.Length != traversed + 1)
+        {
+            _traversedPathScreen = new PointF[traversed + 1];
+        }
+
+        Array.Copy(_plannedPathScreen, _traversedPathScreen, traversed);
+        _traversedPathScreen[traversed] = ToScreen(RobotPose.X, RobotPose.Y, center, scale);
+        graphics.DrawLines(TraversedPathPen, _traversedPathScreen);
     }
 
     private void DrawScan(Graphics graphics, PointF center, float scale)
@@ -479,7 +515,7 @@ internal sealed class MapCanvas : Control
         if (_legendPath is null || _legendPathLeft != left)
         {
             _legendPath?.Dispose();
-            _legendPath = CreateRoundedRectangle(new Rectangle(left, 16, 212, 148), 8);
+            _legendPath = CreateRoundedRectangle(new Rectangle(left, 16, 212, 170), 8);
             _legendPathLeft = left;
         }
 
@@ -496,6 +532,8 @@ internal sealed class MapCanvas : Control
         graphics.DrawString("Robo estimado", LegendFont, LegendTextBrush, left + 28, 115);
         graphics.DrawLine(PlannedPathPen, left + 12, 141, left + 24, 141);
         graphics.DrawString("Caminho planejado", LegendFont, LegendTextBrush, left + 28, 137);
+        graphics.DrawLine(TraversedPathPen, left + 12, 163, left + 24, 163);
+        graphics.DrawString("Caminho percorrido", LegendFont, LegendTextBrush, left + 28, 159);
     }
 
     private static GraphicsPath CreateRoundedRectangle(Rectangle bounds, int radius)
