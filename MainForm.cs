@@ -34,6 +34,7 @@ internal sealed class MainForm : Form
     private Pose2D _animationStart;
     private Pose2D _animationTarget;
     private bool _completionPending;
+    private bool _navigationCompletionPending;
     private bool _changingMapSelection;
     private SerialSettings? _serialSettings;
 
@@ -406,18 +407,32 @@ internal sealed class MainForm : Form
                 return;
             }
 
+            // The completion dialog has already reset the button; do not offer to continue afterwards.
+            if (_simulator.IsComplete && !_simulator.IsNavigating &&
+                !_completionPending && !_navigationCompletionPending)
+            {
+                return;
+            }
+
             _animationClock.Stop();
             _runButton.Text = "Continuar";
             _runButton.BackColor = Color.FromArgb(54, 132, 102);
         }
         else
         {
+            if (_simulator.IsComplete && !_simulator.IsNavigating &&
+                !_completionPending && !_navigationCompletionPending)
+            {
+                _simulator.StartNavigation();
+                _inputStatusLabel.Text = "Simulação: navegando pelo mapa salvo";
+            }
+
             if (_animationStart != _animationTarget && _animationClock.Elapsed.TotalMilliseconds < _timer.Interval)
             {
                 _animationClock.Start();
             }
 
-            if (!_completionPending)
+            if (!_completionPending && !_navigationCompletionPending)
             {
                 _timer.Start();
             }
@@ -445,7 +460,7 @@ internal sealed class MainForm : Form
             RefreshView();
             if (_simulator.IsComplete)
             {
-                SetCompletedState();
+                SetSavedMapState();
             }
 
             ShowStorageError("Não foi possível apagar o mapa salvo. O mapa atual foi mantido.", ex);
@@ -479,7 +494,7 @@ internal sealed class MainForm : Form
             RefreshView();
             if (_simulator.IsComplete)
             {
-                SetCompletedState();
+                SetSavedMapState();
             }
 
             ShowStorageError("Não foi possível carregar o mapa salvo. O ambiente anterior foi mantido.", ex);
@@ -491,7 +506,7 @@ internal sealed class MainForm : Form
         if (saved is not null)
         {
             _simulator.RestoreMap(saved);
-            SetCompletedState();
+            SetSavedMapState();
         }
 
         RefreshView();
@@ -513,7 +528,7 @@ internal sealed class MainForm : Form
         if (saved is not null)
         {
             _simulator.RestoreMap(saved);
-            SetCompletedState();
+            SetSavedMapState();
             RefreshView();
         }
     }
@@ -524,18 +539,37 @@ internal sealed class MainForm : Form
         _animationTimer.Stop();
         _animationClock.Reset();
         _completionPending = false;
+        _navigationCompletionPending = false;
         _runButton.Enabled = true;
         _runButton.Text = "Iniciar";
         _runButton.BackColor = Color.FromArgb(54, 132, 102);
+        _inputStatusLabel.Text = "Fonte: simulador";
     }
 
     private void AdvanceSimulation()
     {
-        _simulator.Step();
+        var navigating = _simulator.IsNavigating;
+        if (navigating)
+        {
+            _simulator.StepNavigation();
+        }
+        else
+        {
+            _simulator.Step();
+        }
+
         _animationStart = _mapCanvas.RobotPose;
         _animationTarget = _simulator.EstimatedPose;
         _animationClock.Reset();
-        if (_simulator.IsComplete)
+        if (navigating)
+        {
+            if (_simulator.IsNavigationComplete)
+            {
+                _timer.Stop();
+                _navigationCompletionPending = true;
+            }
+        }
+        else if (_simulator.IsComplete)
         {
             _timer.Stop();
             _completionPending = true;
@@ -608,15 +642,25 @@ internal sealed class MainForm : Form
         {
             _animationTimer.Stop();
             _completionPending = false;
-            SetCompletedState();
+            SetSavedMapState();
             MessageBox.Show(this, "Mapeamento concluído.", "SLAM", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        else if (progress >= 1 && _navigationCompletionPending)
+        {
+            _animationTimer.Stop();
+            _navigationCompletionPending = false;
+            _inputStatusLabel.Text = "Simulação: robô de volta ao ponto de origem";
+            SetSavedMapState();
+            MessageBox.Show(this, "Navegação concluída: robô de volta ao ponto de origem.", "SLAM",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
     }
 
-    private void SetCompletedState()
+    private void SetSavedMapState()
     {
-        _runButton.Enabled = false;
-        _runButton.Text = "Concluído";
+        _runButton.Enabled = true;
+        _runButton.Text = "Iniciar";
+        _runButton.BackColor = Color.FromArgb(54, 132, 102);
     }
 
     private void ShowStorageError(string message, Exception ex) =>

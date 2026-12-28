@@ -223,22 +223,6 @@ foreach (var map in Enum.GetValues<SimulatedMap>())
     Require(mapSimulator.ScanCount == 2 && mapSimulator.MapPoints.Count > 0 && !mapSimulator.IsAwaitingInitialAlignment,
         $"Simulation mapping must continue normally for {map}.");
 }
-foreach (var map in new[] { SimulatedMap.CorridorRooms, SimulatedMap.Maze })
-{
-    var routeSimulator = new SlamSimulator();
-    routeSimulator.LoadMap(map);
-    var steps = 0;
-    while (!routeSimulator.IsComplete && steps < 2500)
-    {
-        routeSimulator.Step();
-        steps++;
-        Require(!routeSimulator.IsLocalizationLost,
-            $"The robot must stay localized while mapping {map} at step {steps}.");
-    }
-
-    Require(routeSimulator.IsComplete && routeSimulator.ScanCount > 1000,
-        $"The route for {map} must complete and cover the environment.");
-}
 for (var i = 0; i < 15; i++)
 {
     simulator.Step();
@@ -580,6 +564,95 @@ for (var i = 0; i < 60 && stalledNavigator.IsActive; i++)
 
 Require(stalledCommands.Contains(RobotCommand.Back) && stalledNavigator.Phase == NavigationPhase.Aborted,
     $"A robot that does not answer must trigger VOLTAR and abort, phase {stalledNavigator.Phase}.");
+
+// Saved-map navigation: the simulation drives the robot along the environment route over the
+// restored map, keeps the map untouched and returns to the point where the simulation started.
+foreach (var map in Enum.GetValues<SimulatedMap>())
+{
+    var mappingSimulator = new SlamSimulator();
+    mappingSimulator.LoadMap(map);
+    var mappingSteps = 0;
+    while (!mappingSimulator.IsComplete && mappingSteps < 4000)
+    {
+        mappingSimulator.Step();
+        mappingSteps++;
+        Require(!mappingSimulator.IsLocalizationLost,
+            $"The robot must stay localized while mapping {map} at step {mappingSteps}.");
+    }
+
+    Require(mappingSimulator.IsComplete &&
+        (map is not (SimulatedMap.CorridorRooms or SimulatedMap.Maze) || mappingSimulator.ScanCount > 1000),
+        $"The route for {map} must complete and cover the environment.");
+
+    var saved = mappingSimulator.CreateSavedMap();
+    var savedMapSimulator = new SlamSimulator();
+    savedMapSimulator.LoadMap(map);
+    savedMapSimulator.RestoreMap(saved);
+    var mapPoints = savedMapSimulator.MapPoints.ToArray();
+    var wallPoints = savedMapSimulator.WallPoints.ToArray();
+    var temporaryPoints = savedMapSimulator.TemporaryPoints.ToArray();
+    var laserCells = savedMapSimulator.LaserCells.ToArray();
+    savedMapSimulator.StartNavigation();
+    Require(savedMapSimulator.IsNavigating && !savedMapSimulator.IsNavigationComplete &&
+        savedMapSimulator.IsComplete,
+        $"Starting navigation on the saved {map} map must keep the map complete.");
+    var navigationSteps = 0;
+    while (savedMapSimulator.IsNavigating && navigationSteps < 4000)
+    {
+        savedMapSimulator.StepNavigation();
+        navigationSteps++;
+        Require(!savedMapSimulator.IsLocalizationLost,
+            $"The robot must stay localized while navigating {map} at step {navigationSteps}.");
+    }
+
+    Require(savedMapSimulator.IsNavigationComplete && !savedMapSimulator.IsNavigating &&
+        savedMapSimulator.IsComplete,
+        $"The navigation of {map} must return to the origin.");
+    var returnDistance = Math.Sqrt(
+        Math.Pow(savedMapSimulator.EstimatedPose.X - saved.Pose.X, 2) +
+        Math.Pow(savedMapSimulator.EstimatedPose.Y - saved.Pose.Y, 2));
+    Require(returnDistance <= 0.35,
+        $"The robot must return to the origin of the saved {map} map, distance was {returnDistance:F2} m.");
+    Require(savedMapSimulator.MapPoints.SequenceEqual(mapPoints) &&
+        savedMapSimulator.WallPoints.SequenceEqual(wallPoints) &&
+        savedMapSimulator.TemporaryPoints.SequenceEqual(temporaryPoints) &&
+        savedMapSimulator.LaserCells.SequenceEqual(laserCells),
+        $"Navigating the saved {map} map must not change the map.");
+
+    // One more run for the first environment checks that navigation can be repeated.
+    if (map == SimulatedMap.TwoRooms)
+    {
+        savedMapSimulator.StartNavigation();
+        var repeatSteps = 0;
+        while (savedMapSimulator.IsNavigating && repeatSteps < 4000)
+        {
+            savedMapSimulator.StepNavigation();
+            repeatSteps++;
+        }
+
+        Require(savedMapSimulator.IsNavigationComplete,
+            "Navigation over the saved map must be repeatable.");
+    }
+}
+
+var incompleteSimulator = new SlamSimulator();
+try
+{
+    incompleteSimulator.StartNavigation();
+    throw new Exception("Navigation must require a completed map.");
+}
+catch (InvalidOperationException)
+{
+}
+
+try
+{
+    incompleteSimulator.StepNavigation();
+    throw new Exception("Stepping the navigation must require a started navigation.");
+}
+catch (InvalidOperationException)
+{
+}
 
 Console.WriteLine("Initial alignment checks passed.");
 

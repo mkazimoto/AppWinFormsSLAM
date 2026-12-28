@@ -192,6 +192,8 @@ internal sealed class SlamSimulator
     public SimulatedMap CurrentMap { get; private set; }
     public bool IsAwaitingInitialAlignment { get; private set; }
     public bool IsLocalizationLost { get; private set; }
+    public bool IsNavigating { get; private set; }
+    public bool IsNavigationComplete { get; private set; }
 
     public void LoadMap(SimulatedMap map)
     {
@@ -314,6 +316,8 @@ internal sealed class SlamSimulator
         IsComplete = true;
         IsAwaitingInitialAlignment = false;
         IsLocalizationLost = false;
+        IsNavigating = false;
+        IsNavigationComplete = false;
     }
 
     public void Reset()
@@ -345,6 +349,8 @@ internal sealed class SlamSimulator
         IsComplete = false;
         IsAwaitingInitialAlignment = false;
         IsLocalizationLost = false;
+        IsNavigating = false;
+        IsNavigationComplete = false;
         CurrentScan = GenerateScan(_truePose);
         AddScanToMap(CurrentScan, EstimatedPose);
         ScanCount++;
@@ -374,6 +380,8 @@ internal sealed class SlamSimulator
         IsComplete = false;
         IsAwaitingInitialAlignment = true;
         IsLocalizationLost = false;
+        IsNavigating = false;
+        IsNavigationComplete = false;
     }
 
     public void AddExternalScan(IReadOnlyList<PointF> scan)
@@ -438,7 +446,10 @@ internal sealed class SlamSimulator
         }
 
         var oldTruePose = _truePose;
-        MoveAlongRoute();
+        if (MoveAlongRoute())
+        {
+            IsComplete = true;
+        }
 
         var trueDeltaX = _truePose.X - oldTruePose.X;
         var trueDeltaY = _truePose.Y - oldTruePose.Y;
@@ -464,7 +475,61 @@ internal sealed class SlamSimulator
         ScanCount++;
     }
 
-    private void MoveAlongRoute()
+    // Drives the saved map along the environment route without adding scans to the map.
+    public void StartNavigation()
+    {
+        if (!IsComplete)
+        {
+            throw new InvalidOperationException("Conclua o mapeamento antes de navegar pelo mapa.");
+        }
+
+        var start = _route[0];
+        _truePose = new Pose2D(start.X, start.Y, EstimatedPose.Theta);
+        _odometryPose = _truePose;
+        _previousOdometryPose = _odometryPose;
+        _nextWaypoint = 1;
+        IsNavigating = true;
+        IsNavigationComplete = false;
+    }
+
+    public void StepNavigation()
+    {
+        if (!IsNavigating)
+        {
+            throw new InvalidOperationException("Inicie a navegação antes de continuar.");
+        }
+
+        var oldTruePose = _truePose;
+        var reachedOrigin = MoveAlongRoute();
+
+        var trueDeltaX = _truePose.X - oldTruePose.X;
+        var trueDeltaY = _truePose.Y - oldTruePose.Y;
+        _previousOdometryPose = _odometryPose;
+        _odometryPose = new Pose2D(
+            _odometryPose.X + trueDeltaX + NextNoise(0.006),
+            _odometryPose.Y + trueDeltaY + NextNoise(0.006),
+            WrapAngle(_odometryPose.Theta + WrapAngle(_truePose.Theta - oldTruePose.Theta) + NextNoise(0.003)));
+
+        var scan = GenerateScan(_truePose);
+        var prediction = Compose(EstimatedPose, GetOdometryDelta());
+        var located = ScanLocalizer.TryLocate(scan, prediction, _mapDistances, out var estimatedPose, out var error);
+        IsLocalizationLost = !located;
+        LastMatchError = error;
+        CurrentScan = scan;
+        if (located)
+        {
+            EstimatedPose = estimatedPose;
+            ScanCount++;
+        }
+
+        if (reachedOrigin)
+        {
+            IsNavigating = false;
+            IsNavigationComplete = true;
+        }
+    }
+
+    private bool MoveAlongRoute()
     {
         var target = _route[_nextWaypoint];
         var dx = target.X - _truePose.X;
@@ -476,7 +541,7 @@ internal sealed class SlamSimulator
         if (Math.Abs(headingError) > TurnAngle)
         {
             _truePose = _truePose with { Theta = WrapAngle(_truePose.Theta + Math.Sign(headingError) * TurnAngle) };
-            return;
+            return false;
         }
 
         if (distance <= StepDistance)
@@ -484,8 +549,7 @@ internal sealed class SlamSimulator
             _truePose = new Pose2D(target.X, target.Y, heading);
             if (_nextWaypoint == 0)
             {
-                IsComplete = true;
-                return;
+                return true;
             }
 
             _nextWaypoint++;
@@ -494,13 +558,14 @@ internal sealed class SlamSimulator
                 _nextWaypoint = 0;
             }
 
-            return;
+            return false;
         }
 
         _truePose = new Pose2D(
             _truePose.X + StepDistance * dx / distance,
             _truePose.Y + StepDistance * dy / distance,
             heading);
+        return false;
     }
 
     private Pose2D GetOdometryDelta()

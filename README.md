@@ -35,8 +35,8 @@ dotnet run -c Release --project .\verification\PerformanceProbe\PerformanceProbe
 
 ## Como usar
 
-- **Iniciar**: inicia a movimentação e o mapeamento.
-- **Pausar / Continuar**: pausa ou retoma a simulação.
+- **Iniciar**: inicia a movimentação e o mapeamento. Com um mapa salvo carregado (restaurado ao abrir o aplicativo, ao selecionar o ambiente ou após concluir o mapeamento), o botão continua habilitado e inicia a navegação do robô pelo mapa salvo: ele percorre a rota do ambiente usando a localização contra o mapa restaurado, sem alterar o mapa, e retorna ao ponto de origem (onde o mapeamento começou). Ao final, o botão volta a **Iniciar** e a navegação pode ser repetida.
+- **Pausar / Continuar**: pausa ou retoma o mapeamento ou a navegação pelo mapa salvo.
 - **Reiniciar**: apaga o arquivo salvo do ambiente selecionado e reinicia a posição, a rota e o mapa com uma nova varredura inicial.
 - **Mapa**: seleciona um dos ambientes de exemplo. Ao trocar de ambiente, a simulação para e o mapa concluído salvo desse ambiente é restaurado, se existir. Um mapeamento incompleto é descartado.
 - **USB/COM, Baud e Conectar USB**: seleciona a porta serial do ESP32 e a velocidade de comunicação. Ao conectar, a leitura do simulador é interrompida e cada varredura recebida é adicionada ao mapa. A porta e a velocidade usadas em uma conexão bem-sucedida são salvas em `%LOCALAPPDATA%\LidarSlamDemo\serial-settings.json` e restauradas na próxima abertura; se a porta salva não estiver disponível, a primeira porta encontrada é selecionada. Desconectar retorna ao simulador e reinicia o mapa de demonstração.
@@ -57,7 +57,7 @@ O ESP32 envia somente leituras do LIDAR, sem odometria ou pose. Em salas simétr
 
 Estão disponíveis cinco ambientes: dois cômodos ligados por uma passagem, uma sala aberta, uma sala com uma ilha central, um corredor central com seis salas e um labirinto com divisórias em zigue-zague e colunas. O robô começa no canto superior direito e segue uma rota predefinida para o ambiente escolhido enquanto novas leituras são adicionadas ao mapa. A seleção usa exemplos internos; não há importação de arquivos de mapa.
 
-Ao retornar ao ponto de partida, o robô para e o mapa concluído é salvo automaticamente em JSON na pasta `%LOCALAPPDATA%\LidarSlamDemo\maps`. O arquivo guarda as paredes fixas confirmadas e, separadamente, os obstáculos temporários ainda presentes no momento da conclusão. Cada ambiente tem um arquivo próprio, restaurado ao abrir o aplicativo ou selecionar o ambiente. **Reiniciar** apaga somente o arquivo do ambiente selecionado; os demais permanecem salvos. Se ocorrer erro de leitura, gravação ou exclusão, a aplicação exibe uma mensagem.
+Ao retornar ao ponto de partida, o robô para e o mapa concluído é salvo automaticamente em JSON na pasta `%LOCALAPPDATA%\LidarSlamDemo\maps`. O arquivo guarda as paredes fixas confirmadas e, separadamente, os obstáculos temporários ainda presentes no momento da conclusão. Cada ambiente tem um arquivo próprio, restaurado ao abrir o aplicativo ou selecionar o ambiente. Concluído o mapeamento (ou restaurado o mapa salvo), **Iniciar** fica habilitado e faz o robô navegar pelo mapa salvo e voltar ao ponto de origem; a navegação localiza o robô contra o mapa restaurado e não modifica o mapa nem o arquivo salvo. **Reiniciar** apaga somente o arquivo do ambiente selecionado; os demais permanecem salvos. Se ocorrer erro de leitura, gravação ou exclusão, a aplicação exibe uma mensagem.
 
 Na visualização:
 
@@ -76,7 +76,7 @@ O simulador gera até 180 retornos por varredura, adiciona ruído às leituras e
 
 A posição e a orientação exibidas são interpoladas entre as estimativas para suavizar a animação, sem alterar a frequência das varreduras.
 
-O aplicativo pode receber varreduras de um ESP32 via USB serial, mas não implementa a decodificação direta do LDS-01RR e, no modo USB, estima a pose apenas pelo LIDAR, sem odometria. A navegação autônoma também depende apenas do mapa e da pose estimados pelo LIDAR: ela se apoia no firmware executar os comandos recebidos e não tem como detectar obstáculos que o LIDAR não vê, como degraus ou objetos baixos. No modo de demonstração, a rota é predefinida e não representa navegação autônoma; os resultados e a precisão não são adequados para controle de um robô real.
+O aplicativo pode receber varreduras de um ESP32 via USB serial, mas não implementa a decodificação direta do LDS-01RR e, no modo USB, estima a pose apenas pelo LIDAR, sem odometria. A navegação autônoma também depende apenas do mapa e da pose estimados pelo LIDAR: ela se apoia no firmware executar os comandos recebidos e não tem como detectar obstáculos que o LIDAR não vê, como degraus ou objetos baixos. No modo de demonstração, a rota é predefinida e não representa navegação autônoma, tanto no mapeamento quanto na navegação pelo mapa salvo; os resultados e a precisão não são adequados para controle de um robô real.
 
 ## Arquivos principais
 
