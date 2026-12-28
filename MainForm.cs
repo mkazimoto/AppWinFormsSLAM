@@ -11,6 +11,7 @@ internal sealed class MainForm : Form
     private readonly SlamSimulator _simulator = new();
     private readonly MapStorage _storage;
     private readonly SerialSettingsStorage _serialSettingsStorage;
+    private readonly BeamSettingsStorage _beamSettingsStorage;
     private readonly AutonomousNavigator _navigator = new();
     private readonly MapCanvas _mapCanvas = new();
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 120 };
@@ -24,6 +25,7 @@ internal sealed class MainForm : Form
     private readonly ComboBox _mapSelector = new();
     private readonly ComboBox _portSelector = new();
     private readonly ComboBox _baudSelector = new();
+    private readonly ComboBox _beamSelector = new();
     private readonly BufferedStatusLabel _poseLabel = new();
     private readonly BufferedStatusLabel _scanLabel = new();
     private readonly BufferedStatusLabel _qualityLabel = new();
@@ -36,23 +38,31 @@ internal sealed class MainForm : Form
     private bool _completionPending;
     private bool _navigationCompletionPending;
     private bool _changingMapSelection;
+    private bool _changingBeamSelection;
+    private int _beamCount = LidarBeamSettings.Default;
+    private int _usbMappingVersion;
     private SerialSettings? _serialSettings;
 
     public MainForm()
-        : this(new MapStorage(), new SerialSettingsStorage())
+        : this(new MapStorage(), new SerialSettingsStorage(), new BeamSettingsStorage())
     {
     }
 
     internal MainForm(MapStorage storage)
-        : this(storage, new SerialSettingsStorage())
+        : this(storage, new SerialSettingsStorage(), new BeamSettingsStorage())
     {
     }
 
-    internal MainForm(MapStorage storage, SerialSettingsStorage serialSettingsStorage)
+    internal MainForm(MapStorage storage, SerialSettingsStorage serialSettingsStorage,
+        BeamSettingsStorage? beamSettingsStorage = null)
     {
         _storage = storage;
         _serialSettingsStorage = serialSettingsStorage;
+        _beamSettingsStorage = beamSettingsStorage ?? new BeamSettingsStorage();
         _serialSettings = _serialSettingsStorage.Load();
+        _beamCount = _beamSettingsStorage.Load()?.BeamCount ?? LidarBeamSettings.Default;
+        _simulator.SetBeamCount(_beamCount);
+        _simulator.Reset();
         Text = "LDS-01RR | Mapeamento e Localização Simultâneos -SLAM 2D";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(900, 620);
@@ -165,6 +175,22 @@ internal sealed class MainForm : Form
             ForeColor = Color.FromArgb(136, 153, 169),
             Margin = new Padding(12, 10, 0, 0)
         };
+        var beamLabel = new Label
+        {
+            Text = "Feixes:",
+            AutoSize = true,
+            Margin = new Padding(16, 10, 2, 0)
+        };
+        _beamSelector.DropDownStyle = ComboBoxStyle.DropDownList;
+        _beamSelector.Width = 70;
+        _beamSelector.Margin = new Padding(0, 2, 0, 0);
+        foreach (var beamCount in LidarBeamSettings.SupportedCounts)
+        {
+            _beamSelector.Items.Add(beamCount);
+        }
+
+        _beamSelector.SelectedItem = _beamCount;
+        _beamSelector.SelectedIndexChanged += (_, _) => ChangeBeamCount();
 
         var mapLabel = new Label
         {
@@ -241,6 +267,8 @@ internal sealed class MainForm : Form
         };
         header.Controls.Add(title);
         header.Controls.Add(sensorInfo);
+        header.Controls.Add(beamLabel);
+        header.Controls.Add(_beamSelector);
 
         var simulationGroup = CreateControlGroup("Simulação");
         var simulationControls = new TableLayoutPanel
@@ -512,6 +540,71 @@ internal sealed class MainForm : Form
         RefreshView();
     }
 
+    private void ChangeBeamCount()
+    {
+        if (_changingBeamSelection || _beamSelector.SelectedItem is not int beamCount || beamCount == _beamCount)
+        {
+            return;
+        }
+
+        var previousBeamCount = _beamCount;
+        if (_serialReceiver is { } receiver)
+        {
+            receiver.BeamCount = beamCount;
+            _navigator.Stop();
+            Interlocked.Exchange(ref _latestScan, null);
+            _usbMappingVersion++;
+            _beamCount = beamCount;
+            _simulator.SetBeamCount(beamCount);
+            _simulator.BeginExternalMapping();
+            ResetNavigationControls();
+            _inputStatusLabel.Text = $"USB: {beamCount} feixes; aguardando varredura";
+            RefreshView();
+            SaveBeamSettings(beamCount);
+            return;
+        }
+
+        SavedMap? saved;
+        try
+        {
+            saved = _storage.Load(_simulator.CurrentMap);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            _changingBeamSelection = true;
+            _beamSelector.SelectedItem = previousBeamCount;
+            _changingBeamSelection = false;
+            ShowStorageError("Não foi possível carregar o mapa salvo. O número de feixes anterior foi mantido.", ex);
+            return;
+        }
+
+        StopSimulation();
+        _beamCount = beamCount;
+        _simulator.SetBeamCount(beamCount);
+        _simulator.Reset();
+        if (saved is not null)
+        {
+            _simulator.RestoreMap(saved);
+            SetSavedMapState();
+        }
+
+        RefreshView();
+        SaveBeamSettings(beamCount);
+    }
+
+    private void SaveBeamSettings(int beamCount)
+    {
+        try
+        {
+            _beamSettingsStorage.Save(new BeamSettings(beamCount));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            MessageBox.Show(this, $"Feixes alterados, mas não foi possível salvar a preferência.\n\n{ex.Message}",
+                "Configuração", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     private void LoadInitialMap()
     {
         SavedMap? saved;
@@ -744,7 +837,7 @@ internal sealed class MainForm : Form
             return;
         }
 
-        var receiver = new Esp32LidarSerialReceiver(port, baudRate);
+        var receiver = new Esp32LidarSerialReceiver(port, baudRate, _beamCount);
         receiver.ScanReceived += OnExternalScanReceived;
         receiver.ProtocolError += OnSerialProtocolError;
         receiver.ReadError += OnSerialReadError;
@@ -761,8 +854,10 @@ internal sealed class MainForm : Form
         }
 
         StopSimulation();
-        _latestScan = null;
+        Interlocked.Exchange(ref _latestScan, null);
+        _usbMappingVersion++;
         _serialReceiver = receiver;
+        _simulator.SetBeamCount(_beamCount);
         _simulator.BeginExternalMapping();
         _navigator.Stop();
         _runButton.Enabled = false;
@@ -797,6 +892,8 @@ internal sealed class MainForm : Form
     {
         var receiver = _serialReceiver;
         _serialReceiver = null;
+        Interlocked.Exchange(ref _latestScan, null);
+        _usbMappingVersion++;
         _navigator.Stop();
         if (receiver is not null)
         {
@@ -947,8 +1044,9 @@ internal sealed class MainForm : Form
             while (!IsDisposed && _serialReceiver is { } receiver &&
                 Interlocked.Exchange(ref _latestScan, null) is { } scan)
             {
+                var mappingVersion = _usbMappingVersion;
                 var fix = await Task.Run(() => _simulator.LocateScan(scan));
-                if (IsDisposed || receiver != _serialReceiver)
+                if (IsDisposed || receiver != _serialReceiver || mappingVersion != _usbMappingVersion)
                 {
                     continue;
                 }

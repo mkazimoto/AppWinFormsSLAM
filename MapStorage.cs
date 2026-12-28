@@ -125,7 +125,7 @@ internal sealed class MapStorage
             saved.WallCells is null || saved.TemporaryCells is null || saved.LaserCells is null || saved.Scan is null ||
             saved.WallCells.Length > cellCount || saved.TemporaryCells.Length > cellCount ||
             saved.LaserCells.Length > cellCount ||
-            saved.Scan.Length > 180 || saved.ScanCount < 1 ||
+            saved.Scan.Length > LidarBeamSettings.MaxBeamCount || saved.ScanCount < 1 ||
             !double.IsFinite(saved.Pose.X) || !double.IsFinite(saved.Pose.Y) || !double.IsFinite(saved.Pose.Theta) ||
             saved.Pose.X < SlamSimulator.GridOriginX ||
             saved.Pose.X > SlamSimulator.GridOriginX + (SlamSimulator.GridWidth - 1) * SlamSimulator.GridResolution ||

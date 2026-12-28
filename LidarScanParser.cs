@@ -8,13 +8,36 @@ internal sealed class LidarScanParser
     private const double MaxRangeMillimeters = 6500;
     private const int MaxLineLength = 256;
     private readonly char[] _lineBuffer = new char[MaxLineLength];
-    private readonly List<PointF> _scan = new(360);
+    private readonly PointF[] _scanPoints = new PointF[LidarBeamSettings.MaxBeamCount];
+    private readonly double[] _scanErrors = new double[LidarBeamSettings.MaxBeamCount];
+    private readonly bool[] _scanHasPoint = new bool[LidarBeamSettings.MaxBeamCount];
     private int _lineLength;
     private double? _previousAngle;
     private bool _discardingLine;
+    private bool _waitingForScanBoundary;
+    private int _scanBeamCount;
+    private int _scanPointCount;
+    private volatile int _beamCount;
+
+    public LidarScanParser(int beamCount = LidarBeamSettings.Default)
+    {
+        LidarBeamSettings.Validate(beamCount);
+        _beamCount = beamCount;
+        _scanBeamCount = beamCount;
+    }
 
     public event Action<IReadOnlyList<PointF>>? ScanCompleted;
     public event Action<string>? ProtocolError;
+
+    public int BeamCount
+    {
+        get => _beamCount;
+        set
+        {
+            LidarBeamSettings.Validate(value);
+            _beamCount = value;
+        }
+    }
 
     public void Process(ReadOnlySpan<char> characters)
     {
@@ -71,27 +94,88 @@ internal sealed class LidarScanParser
             return;
         }
 
+        var requestedBeamCount = _beamCount;
+        if (requestedBeamCount != _scanBeamCount)
+        {
+            ClearScan();
+            _scanBeamCount = requestedBeamCount;
+            _waitingForScanBoundary = _previousAngle is not null;
+        }
+
         if (_previousAngle is double previousAngle &&
             ((previousAngle > 270 && angle < 90) || (previousAngle < 90 && angle > 270)))
         {
-            if (_scan.Count > 0)
+            if (!_waitingForScanBoundary)
             {
-                ScanCompleted?.Invoke(_scan.ToArray());
+                EmitScan();
             }
 
-            _scan.Clear();
+            ClearScan();
+            _waitingForScanBoundary = false;
         }
 
         _previousAngle = angle;
-        if (distanceMillimeters <= 0 || distanceMillimeters > MaxRangeMillimeters)
+        if (_waitingForScanBoundary || distanceMillimeters <= 0 || distanceMillimeters > MaxRangeMillimeters)
         {
             return;
         }
 
-        var distanceMeters = distanceMillimeters / 1000;
+        AddScanPoint(angle, distanceMillimeters / 1000);
+    }
+
+    private void AddScanPoint(double angle, double distanceMeters)
+    {
+        var beam = (int)Math.Round(angle * _scanBeamCount / 360.0, MidpointRounding.AwayFromZero);
+        if (beam >= _scanBeamCount)
+        {
+            beam = 0;
+        }
+
+        var centerAngle = beam * 360.0 / _scanBeamCount;
+        var error = Math.Abs(Math.IEEERemainder(angle - centerAngle, 360));
+        if (_scanHasPoint[beam])
+        {
+            if (error >= _scanErrors[beam])
+            {
+                return;
+            }
+        }
+        else
+        {
+            _scanHasPoint[beam] = true;
+            _scanPointCount++;
+        }
+
+        _scanErrors[beam] = error;
         var radians = angle * Math.PI / 180;
-        _scan.Add(new PointF(
+        _scanPoints[beam] = new PointF(
             (float)(distanceMeters * Math.Cos(radians)),
-            (float)(distanceMeters * Math.Sin(radians))));
+            (float)(distanceMeters * Math.Sin(radians)));
+    }
+
+    private void EmitScan()
+    {
+        if (_scanPointCount == 0)
+        {
+            return;
+        }
+
+        var scan = new PointF[_scanPointCount];
+        var index = 0;
+        for (var beam = 0; beam < _scanBeamCount; beam++)
+        {
+            if (_scanHasPoint[beam])
+            {
+                scan[index++] = _scanPoints[beam];
+            }
+        }
+
+        ScanCompleted?.Invoke(scan);
+    }
+
+    private void ClearScan()
+    {
+        Array.Clear(_scanHasPoint);
+        _scanPointCount = 0;
     }
 }

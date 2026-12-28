@@ -654,5 +654,165 @@ catch (InvalidOperationException)
 {
 }
 
+// Configurable beam counts in the simulator, parser and saved maps.
+static PointF[] ParseBeamScan(LidarScanParser parser)
+{
+    var errors = new List<string>();
+    IReadOnlyList<PointF>? completed = null;
+    parser.ProtocolError += error => errors.Add(error);
+    parser.ScanCompleted += scan => completed = scan;
+    var payload = string.Join('\n', Enumerable.Range(0, 360).Select(degrees => $"{degrees},1000").Append("0,1000")) + "\n";
+    parser.Process(payload.AsSpan());
+    Require(errors.Count == 0, $"The parser must accept the beam scan, got '{string.Join("; ", errors)}'.");
+    return completed?.ToArray() ?? throw new Exception("The parser did not complete a scan.");
+}
+
+foreach (var beamCount in new[] { 90, 180, 360 })
+{
+    Require(LidarBeamSettings.IsSupported(beamCount), $"{beamCount} beams must be supported.");
+    var beamSimulator = new SlamSimulator();
+    beamSimulator.SetBeamCount(beamCount);
+    beamSimulator.LoadMap(SimulatedMap.OpenRoom);
+    var centeredScan = beamSimulator.GenerateScan(new Pose2D(0, 0, 0));
+    Require(centeredScan.Length == beamCount,
+        $"The simulator must generate {beamCount} beams per scan, got {centeredScan.Length}.");
+    var secondAngle = Math.Atan2(centeredScan[1].Y, centeredScan[1].X) * 180 / Math.PI;
+    Require(Math.Abs(secondAngle - 360.0 / beamCount) < 0.05,
+        $"The simulator beam spacing for {beamCount} beams must be {360.0 / beamCount}°, got {secondAngle:F2}°.");
+
+    var mappingSimulator = new SlamSimulator();
+    mappingSimulator.LoadMap(SimulatedMap.TwoRooms);
+    mappingSimulator.SetBeamCount(beamCount);
+    mappingSimulator.Reset();
+    for (var step = 0; step < 60; step++)
+    {
+        mappingSimulator.Step();
+        Require(!mappingSimulator.IsLocalizationLost,
+            $"The simulator with {beamCount} beams must stay localized at step {step}.");
+    }
+
+    var parser = new LidarScanParser(beamCount);
+    var parsedScan = ParseBeamScan(parser);
+    Require(parsedScan.Length == beamCount,
+        $"The parser must reduce 360 readings to {beamCount} beams, got {parsedScan.Length}.");
+    var beamStep = 360.0 / beamCount;
+    for (var i = 0; i < parsedScan.Length; i++)
+    {
+        var angle = Math.Atan2(parsedScan[i].Y, parsedScan[i].X) * 180 / Math.PI;
+        if (angle < 0)
+        {
+            angle += 360;
+        }
+
+        Require(Math.Abs(angle - i * beamStep) < 0.05,
+            $"Parsed beam {i} for {beamCount} beams must be at {i * beamStep:F1}°, got {angle:F2}°.");
+    }
+
+    var reducedRoomScan = RoomScan(27 * Math.PI / 180)
+        .Where((_, index) => index % (360 / beamCount) == 0)
+        .ToArray();
+    var reducedSimulator = new SlamSimulator();
+    reducedSimulator.BeginExternalMapping();
+    reducedSimulator.AddExternalScan(reducedRoomScan);
+    Require(!reducedSimulator.IsAwaitingInitialAlignment &&
+        AngleError(reducedSimulator.EstimatedPose.Theta, 63 * Math.PI / 180) < 2 * Math.PI / 180,
+        $"USB mapping with {beamCount} beams must determine the initial orientation.");
+}
+
+Require(!LidarBeamSettings.IsSupported(45), "45 beams must not be supported.");
+try
+{
+    new SlamSimulator().SetBeamCount(45);
+    throw new Exception("Unsupported beam counts must be rejected by the simulator.");
+}
+catch (ArgumentOutOfRangeException)
+{
+}
+
+try
+{
+    _ = new LidarScanParser(45);
+    throw new Exception("Unsupported beam counts must be rejected by the parser.");
+}
+catch (ArgumentOutOfRangeException)
+{
+}
+
+var changingParser = new LidarScanParser(180);
+var changingScanCounts = new List<int>();
+changingParser.ScanCompleted += scan => changingScanCounts.Add(scan.Count);
+var firstHalf = string.Join('\n', Enumerable.Range(0, 101).Select(degrees => $"{degrees},1000")) + "\n";
+changingParser.Process(firstHalf.AsSpan());
+changingParser.BeamCount = 90;
+var secondHalf = string.Join('\n',
+    Enumerable.Range(101, 259).Select(degrees => $"{degrees},1000")
+        .Concat(Enumerable.Range(0, 360).Select(degrees => $"{degrees},1000"))
+        .Append("0,1000")) + "\n";
+changingParser.Process(secondHalf.AsSpan());
+Require(changingScanCounts.Count == 1 && changingScanCounts[0] == 90,
+    $"Changing beams mid-scan must discard the partial scan and emit only 90-beam scans, got {string.Join(", ", changingScanCounts)}.");
+
+var beamDirectory = Path.Combine(Path.GetTempPath(), $"lidar-beam-check-{Guid.NewGuid():N}");
+Directory.CreateDirectory(beamDirectory);
+try
+{
+    var beamStorage = new MapStorage(beamDirectory);
+    var scan360 = Enumerable.Range(0, 360)
+        .Select(degrees =>
+        {
+            var angle = degrees * Math.PI / 180;
+            return new SavedPoint((float)Math.Cos(angle), (float)Math.Sin(angle));
+        })
+        .ToArray();
+    var map360 = new SavedMap
+    {
+        Version = MapStorage.CurrentVersion,
+        Environment = SimulatedMap.TwoRooms,
+        Pose = new Pose2D(0, 0, 0),
+        WallCells = [],
+        TemporaryCells = [],
+        LaserCells = [],
+        Scan = scan360,
+        ScanCount = 1,
+        MatchError = 0
+    };
+    beamStorage.Save(map360);
+    var loaded360 = beamStorage.Load(SimulatedMap.TwoRooms)
+        ?? throw new Exception("The 360-beam map was not loaded.");
+    Require(loaded360.Scan.Length == 360, "Saved maps must accept 360 scan points.");
+    try
+    {
+        beamStorage.Save(map360 with { Scan = scan360.Append(new SavedPoint(0, 0)).ToArray() });
+        throw new Exception("Saved maps must reject more than 360 scan points.");
+    }
+    catch (InvalidDataException)
+    {
+    }
+
+    var beamSettings = new BeamSettingsStorage(beamDirectory);
+    Require(beamSettings.Load() is null, "Missing beam settings must fall back to the default.");
+    foreach (var beamCount in new[] { 90, 180, 360 })
+    {
+        var settings = new BeamSettings(beamCount);
+        beamSettings.Save(settings);
+        Require(beamSettings.Load() == settings, $"Beam setting {beamCount} must survive saving and loading.");
+    }
+
+    File.WriteAllText(Path.Combine(beamDirectory, "beam-settings.json"), "{\"BeamCount\":45}");
+    Require(beamSettings.Load() is null, "Invalid persisted beam counts must be ignored.");
+    try
+    {
+        beamSettings.Save(new BeamSettings(45));
+        throw new Exception("Unsupported beam counts must be rejected by settings storage.");
+    }
+    catch (InvalidDataException)
+    {
+    }
+}
+finally
+{
+    Directory.Delete(beamDirectory, recursive: true);
+}
+
 Console.WriteLine("Initial alignment checks passed.");
 

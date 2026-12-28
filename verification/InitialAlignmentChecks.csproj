@@ -7,6 +7,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\InitialWallAlignment.cs" Link="InitialWallAlignment.cs" />
+    <Compile Include="..\LidarBeamSettings.cs" Link="LidarBeamSettings.cs" />
+    <Compile Include="..\LidarScanParser.cs" Link="LidarScanParser.cs" />
+    <Compile Include="..\BeamSettingsStorage.cs" Link="BeamSettingsStorage.cs" />
     <Compile Include="..\ScanLocalizer.cs" Link="ScanLocalizer.cs" />
     <Compile Include="..\SlamSimulator.cs" Link="SlamSimulator.cs" />
     <Compile Include="..\MapStorage.cs" Link="MapStorage.cs" />

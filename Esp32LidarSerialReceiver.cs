@@ -7,13 +7,14 @@ internal sealed class Esp32LidarSerialReceiver : IDisposable
     private const int ReadTimeoutMilliseconds = 200;
     private const int WriteTimeoutMilliseconds = 500;
     private readonly SerialPort _port;
-    private readonly LidarScanParser _parser = new();
+    private readonly LidarScanParser _parser;
     private readonly object _writeLock = new();
     private Thread? _reader;
     private volatile bool _stopping;
 
-    public Esp32LidarSerialReceiver(string portName, int baudRate)
+    public Esp32LidarSerialReceiver(string portName, int baudRate, int beamCount = LidarBeamSettings.Default)
     {
+        _parser = new LidarScanParser(beamCount);
         _port = new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One)
         {
             Handshake = Handshake.None,
@@ -29,6 +30,12 @@ internal sealed class Esp32LidarSerialReceiver : IDisposable
     public event Action<IReadOnlyList<PointF>>? ScanReceived;
     public event Action<string>? ProtocolError;
     public event Action<Exception>? ReadError;
+
+    public int BeamCount
+    {
+        get => _parser.BeamCount;
+        set => _parser.BeamCount = value;
+    }
 
     public void Start()
     {

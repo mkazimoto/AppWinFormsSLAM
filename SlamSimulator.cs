@@ -4,7 +4,6 @@ namespace LidarSlamDemo;
 
 internal sealed class SlamSimulator
 {
-    private const int RayCount = 180;
     private const double MaxRange = 6.5;
     private const double MatchDistance = 0.55;
     private const double MatchDistanceSquared = MatchDistance * MatchDistance;
@@ -157,8 +156,8 @@ internal sealed class SlamSimulator
     private readonly double[] _mapDistancesTransposed = new double[GridHeight * GridWidth];
     private readonly int[] _processedStamp = new int[GridWidth * GridHeight];
     private readonly List<int> _addedCells = [];
-    private int[] _endpointX = new int[RayCount];
-    private int[] _endpointY = new int[RayCount];
+    private int[] _endpointX = new int[LidarBeamSettings.MaxBeamCount];
+    private int[] _endpointY = new int[LidarBeamSettings.MaxBeamCount];
     private bool _mapListsDirty;
     private int _removedMinX;
     private int _removedMinY;
@@ -194,6 +193,13 @@ internal sealed class SlamSimulator
     public bool IsLocalizationLost { get; private set; }
     public bool IsNavigating { get; private set; }
     public bool IsNavigationComplete { get; private set; }
+    public int BeamCount { get; private set; } = LidarBeamSettings.Default;
+
+    public void SetBeamCount(int beamCount)
+    {
+        LidarBeamSettings.Validate(beamCount);
+        BeamCount = beamCount;
+    }
 
     public void LoadMap(SimulatedMap map)
     {
@@ -593,11 +599,12 @@ internal sealed class SlamSimulator
 
     internal PointF[] GenerateScan(Pose2D pose)
     {
-        var returns = new PointF[RayCount];
+        var beamCount = BeamCount;
+        var returns = new PointF[beamCount];
         var count = 0;
-        for (var ray = 0; ray < RayCount; ray++)
+        for (var ray = 0; ray < beamCount; ray++)
         {
-            var localAngle = ray * (Math.PI * 2 / RayCount);
+            var localAngle = ray * (Math.PI * 2 / beamCount);
             var worldAngle = pose.Theta + localAngle;
             var distance = CastRay(pose.X, pose.Y, Math.Cos(worldAngle), Math.Sin(worldAngle));
             if (distance < MaxRange)
