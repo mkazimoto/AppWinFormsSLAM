@@ -16,6 +16,7 @@
     <Compile Include="..\SlamJsonContext.cs" Link="SlamJsonContext.cs" />
     <Compile Include="..\SerialSettingsStorage.cs" Link="SerialSettingsStorage.cs" />
     <Compile Include="..\AutonomousNavigator.cs" Link="AutonomousNavigator.cs" />
+    <Compile Include="..\CoveragePathPlanner.cs" Link="CoveragePathPlanner.cs" />
   </ItemGroup>
   <ItemGroup>
     <Compile Remove="PerformanceProbe\**" />

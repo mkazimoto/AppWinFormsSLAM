@@ -17,6 +17,12 @@ internal sealed class MapCanvas : Control
     private static readonly SolidBrush TemporaryObstacleOutlineBrush = new(Color.FromArgb(80, 45, 10));
     private static readonly SolidBrush TemporaryObstacleBrush = new(Color.FromArgb(245, 150, 60));
     private static readonly Pen ScanPen = new(Color.White, 1);
+    private static readonly Pen PlannedPathPen = new(Color.FromArgb(80, 200, 255), 2.5f)
+    {
+        LineJoin = LineJoin.Round,
+        StartCap = LineCap.Round,
+        EndCap = LineCap.Round
+    };
     private static readonly SolidBrush RobotBodyBrush = new(Color.FromArgb(98, 220, 140));
     private static readonly Pen RobotHaloPen = new(Color.FromArgb(150, 98, 220, 140), 3);
     private static readonly Pen RobotOutlinePen = new(Color.Black, 2);
@@ -32,6 +38,8 @@ internal sealed class MapCanvas : Control
     private readonly Bitmap _laserHistory = new(
         SlamSimulator.GridWidth, SlamSimulator.GridHeight, PixelFormat.Format32bppArgb);
     private IReadOnlyList<int> _laserCells = Array.Empty<int>();
+    private IReadOnlyList<PointF> _plannedPath = Array.Empty<PointF>();
+    private PointF[] _plannedPathScreen = Array.Empty<PointF>();
     private Bitmap? _scaledHistory;
     private float _scaledHistoryScale = float.NaN;
     private int _scaledHistoryLaserCount = -1;
@@ -90,6 +98,19 @@ internal sealed class MapCanvas : Control
     public Pose2D RobotPose { get; set; }
     public Pose2D ScanPose { get; set; }
 
+    public IReadOnlyList<PointF> PlannedPath
+    {
+        get => _plannedPath;
+        set
+        {
+            if (!ReferenceEquals(_plannedPath, value))
+            {
+                _plannedPath = value;
+                Invalidate();
+            }
+        }
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
@@ -112,6 +133,7 @@ internal sealed class MapCanvas : Control
         DrawBaseLayer(graphics, size, center, scale);
 
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        DrawPlannedPath(graphics, center, scale);
         DrawScan(graphics, center, scale);
         DrawWallPoints(graphics, center, scale);
         DrawTemporaryPoints(graphics, center, scale);
@@ -373,6 +395,27 @@ internal sealed class MapCanvas : Control
         graphics.DrawImageUnscaled(_scaledHistory, (int)Math.Round(left), (int)Math.Round(top));
     }
 
+    private void DrawPlannedPath(Graphics graphics, PointF center, float scale)
+    {
+        if (_plannedPath.Count < 2)
+        {
+            return;
+        }
+
+        if (_plannedPathScreen.Length != _plannedPath.Count)
+        {
+            _plannedPathScreen = new PointF[_plannedPath.Count];
+        }
+
+        for (var index = 0; index < _plannedPath.Count; index++)
+        {
+            var point = _plannedPath[index];
+            _plannedPathScreen[index] = ToScreen(point.X, point.Y, center, scale);
+        }
+
+        graphics.DrawLines(PlannedPathPen, _plannedPathScreen);
+    }
+
     private void DrawScan(Graphics graphics, PointF center, float scale)
     {
         var origin = ToScreen(RobotPose.X, RobotPose.Y, center, scale);
@@ -436,7 +479,7 @@ internal sealed class MapCanvas : Control
         if (_legendPath is null || _legendPathLeft != left)
         {
             _legendPath?.Dispose();
-            _legendPath = CreateRoundedRectangle(new Rectangle(left, 16, 212, 126), 8);
+            _legendPath = CreateRoundedRectangle(new Rectangle(left, 16, 212, 148), 8);
             _legendPathLeft = left;
         }
 
@@ -451,6 +494,8 @@ internal sealed class MapCanvas : Control
         graphics.DrawString("Feixes atuais", LegendFont, LegendTextBrush, left + 28, 93);
         graphics.FillEllipse(RobotBodyBrush, left + 14, 119, 8, 8);
         graphics.DrawString("Robo estimado", LegendFont, LegendTextBrush, left + 28, 115);
+        graphics.DrawLine(PlannedPathPen, left + 12, 141, left + 24, 141);
+        graphics.DrawString("Caminho planejado", LegendFont, LegendTextBrush, left + 28, 137);
     }
 
     private static GraphicsPath CreateRoundedRectangle(Rectangle bounds, int radius)

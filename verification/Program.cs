@@ -565,6 +565,26 @@ for (var i = 0; i < 60 && stalledNavigator.IsActive; i++)
 Require(stalledCommands.Contains(RobotCommand.Back) && stalledNavigator.Phase == NavigationPhase.Aborted,
     $"A robot that does not answer must trigger VOLTAR and abort, phase {stalledNavigator.Phase}.");
 
+static double PointToSegmentDistanceSquared(float x, float y, PointF start, PointF end)
+{
+    var dx = end.X - start.X;
+    var dy = end.Y - start.Y;
+    var lengthSquared = dx * dx + dy * dy;
+    if (lengthSquared <= 1e-9)
+    {
+        var offsetX = x - start.X;
+        var offsetY = y - start.Y;
+        return offsetX * offsetX + offsetY * offsetY;
+    }
+
+    var progress = Math.Clamp(((x - start.X) * dx + (y - start.Y) * dy) / lengthSquared, 0, 1);
+    var closestX = start.X + progress * dx;
+    var closestY = start.Y + progress * dy;
+    var distanceX = x - closestX;
+    var distanceY = y - closestY;
+    return distanceX * distanceX + distanceY * distanceY;
+}
+
 // Saved-map navigation: the simulation drives the robot along the environment route over the
 // restored map, keeps the map untouched and returns to the point where the simulation started.
 foreach (var map in Enum.GetValues<SimulatedMap>())
@@ -633,6 +653,212 @@ foreach (var map in Enum.GetValues<SimulatedMap>())
         Require(savedMapSimulator.IsNavigationComplete,
             "Navigation over the saved map must be repeatable.");
     }
+
+    // Coverage planning and cleanup over the saved map.
+    var cleanupSimulator = new SlamSimulator();
+    cleanupSimulator.LoadMap(map);
+    cleanupSimulator.RestoreMap(saved);
+    var originPose = cleanupSimulator.EstimatedPose;
+    var coveragePlan = CoveragePathPlanner.Plan(
+        cleanupSimulator.MapPoints, cleanupSimulator.LaserCells, originPose);
+    Require(coveragePlan.Path.Count >= 2,
+        $"Coverage planning for {map} must produce a path, got {coveragePlan.Path.Count} points.");
+    var planStart = coveragePlan.Path[0];
+    var planEnd = coveragePlan.Path[^1];
+    Require(Math.Sqrt(Math.Pow(planStart.X - originPose.X, 2) + Math.Pow(planStart.Y - originPose.Y, 2)) <= 0.05,
+        $"The coverage path for {map} must start at the origin.");
+    Require(Math.Sqrt(Math.Pow(planEnd.X - originPose.X, 2) + Math.Pow(planEnd.Y - originPose.Y, 2)) <= 0.05,
+        $"The coverage path for {map} must end at the origin.");
+    var planBoundsMinX = SlamSimulator.GridOriginX;
+    var planBoundsMinY = SlamSimulator.GridOriginY;
+    var planBoundsMaxX = SlamSimulator.GridOriginX + (SlamSimulator.GridWidth - 1) * SlamSimulator.GridResolution;
+    var planBoundsMaxY = SlamSimulator.GridOriginY + (SlamSimulator.GridHeight - 1) * SlamSimulator.GridResolution;
+    var minimumClearanceSquared = double.MaxValue;
+    foreach (var point in coveragePlan.Path)
+    {
+        Require(float.IsFinite(point.X) && float.IsFinite(point.Y) &&
+            point.X >= planBoundsMinX && point.X <= planBoundsMaxX &&
+            point.Y >= planBoundsMinY && point.Y <= planBoundsMaxY,
+            $"The coverage path for {map} must stay inside the map bounds, got ({point.X:F2}, {point.Y:F2}).");
+        foreach (var mapPoint in cleanupSimulator.MapPoints)
+        {
+            var dx = point.X - mapPoint.X;
+            var dy = point.Y - mapPoint.Y;
+            var distanceSquared = dx * dx + dy * dy;
+            if (distanceSquared < minimumClearanceSquared)
+            {
+                minimumClearanceSquared = distanceSquared;
+            }
+        }
+    }
+
+    Require(minimumClearanceSquared >= 0.15 * 0.15,
+        $"The coverage path for {map} must keep clear of obstacles, minimum distance {Math.Sqrt(minimumClearanceSquared):F3} m.");
+
+    const double testResolution = 0.1;
+    const double coverageTolerance = CoveragePathPlanner.SweepSpacing / 2 + 0.2;
+    var testWidth = (int)Math.Ceiling(SlamSimulator.GridWidth * SlamSimulator.GridResolution / testResolution);
+    var testHeight = (int)Math.Ceiling(SlamSimulator.GridHeight * SlamSimulator.GridResolution / testResolution);
+    var testPassable = new bool[testWidth * testHeight];
+    foreach (var index in saved.LaserCells)
+    {
+        var x = index % SlamSimulator.GridWidth / 4;
+        var y = index / SlamSimulator.GridWidth / 4;
+        testPassable[y * testWidth + x] = true;
+    }
+
+    var clearanceSquared = CoveragePathPlanner.ObstacleClearance * CoveragePathPlanner.ObstacleClearance;
+    var blockRadius = (int)Math.Ceiling(CoveragePathPlanner.ObstacleClearance / testResolution);
+    foreach (var mapPoint in cleanupSimulator.MapPoints)
+    {
+        var centerX = (mapPoint.X - SlamSimulator.GridOriginX) / testResolution;
+        var centerY = (mapPoint.Y - SlamSimulator.GridOriginY) / testResolution;
+        var baseX = (int)Math.Floor(centerX);
+        var baseY = (int)Math.Floor(centerY);
+        for (var cy = Math.Max(0, baseY - blockRadius); cy <= Math.Min(testHeight - 1, baseY + blockRadius); cy++)
+        {
+            for (var cx = Math.Max(0, baseX - blockRadius); cx <= Math.Min(testWidth - 1, baseX + blockRadius); cx++)
+            {
+                var dx = (cx + 0.5 - centerX) * testResolution;
+                var dy = (cy + 0.5 - centerY) * testResolution;
+                if (dx * dx + dy * dy <= clearanceSquared)
+                {
+                    testPassable[cy * testWidth + cx] = false;
+                }
+            }
+        }
+    }
+
+    var testOriginX = (int)Math.Floor((originPose.X - SlamSimulator.GridOriginX) / testResolution);
+    var testOriginY = (int)Math.Floor((originPose.Y - SlamSimulator.GridOriginY) / testResolution);
+    var testOriginCell = testOriginY * testWidth + testOriginX;
+    Require(testOriginX >= 0 && testOriginX < testWidth && testOriginY >= 0 && testOriginY < testHeight &&
+        testPassable[testOriginCell], $"The saved origin for {map} must be in free space.");
+    var testReachable = new bool[testWidth * testHeight];
+    var testQueue = new Queue<int>();
+    testReachable[testOriginCell] = true;
+    testQueue.Enqueue(testOriginCell);
+    while (testQueue.Count > 0)
+    {
+        var cell = testQueue.Dequeue();
+        var x = cell % testWidth;
+        var y = cell / testWidth;
+        foreach (var (nx, ny) in new[] { (x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1) })
+        {
+            if (nx < 0 || nx >= testWidth || ny < 0 || ny >= testHeight)
+            {
+                continue;
+            }
+
+            var next = ny * testWidth + nx;
+            if (testReachable[next] || !testPassable[next])
+            {
+                continue;
+            }
+
+            testReachable[next] = true;
+            testQueue.Enqueue(next);
+        }
+    }
+
+    var coverageSquared = coverageTolerance * coverageTolerance;
+    var testCovered = new bool[testWidth * testHeight];
+    for (var index = 0; index + 1 < coveragePlan.Path.Count; index++)
+    {
+        var start = coveragePlan.Path[index];
+        var end = coveragePlan.Path[index + 1];
+        var minX = Math.Max(0, (int)Math.Floor(
+            (Math.Min(start.X, end.X) - coverageTolerance - SlamSimulator.GridOriginX) / testResolution));
+        var maxX = Math.Min(testWidth - 1, (int)Math.Floor(
+            (Math.Max(start.X, end.X) + coverageTolerance - SlamSimulator.GridOriginX) / testResolution));
+        var minY = Math.Max(0, (int)Math.Floor(
+            (Math.Min(start.Y, end.Y) - coverageTolerance - SlamSimulator.GridOriginY) / testResolution));
+        var maxY = Math.Min(testHeight - 1, (int)Math.Floor(
+            (Math.Max(start.Y, end.Y) + coverageTolerance - SlamSimulator.GridOriginY) / testResolution));
+        for (var cy = minY; cy <= maxY; cy++)
+        {
+            for (var cx = minX; cx <= maxX; cx++)
+            {
+                var cell = cy * testWidth + cx;
+                if (testCovered[cell] || !testReachable[cell])
+                {
+                    continue;
+                }
+
+                var worldX = (float)(SlamSimulator.GridOriginX + (cx + 0.5) * testResolution);
+                var worldY = (float)(SlamSimulator.GridOriginY + (cy + 0.5) * testResolution);
+                if (PointToSegmentDistanceSquared(worldX, worldY, start, end) <= coverageSquared)
+                {
+                    testCovered[cell] = true;
+                }
+            }
+        }
+    }
+
+    var uncoveredCells = 0;
+    var firstUncovered = string.Empty;
+    for (var cell = 0; cell < testReachable.Length; cell++)
+    {
+        if (testReachable[cell] && !testCovered[cell])
+        {
+            uncoveredCells++;
+            if (firstUncovered.Length == 0)
+            {
+                firstUncovered = $"first at ({SlamSimulator.GridOriginX + (cell % testWidth + 0.5) * testResolution:F2}, " +
+                    $"{SlamSimulator.GridOriginY + (cell / testWidth + 0.5) * testResolution:F2})";
+            }
+        }
+    }
+
+    Require(uncoveredCells == 0,
+        $"The coverage path for {map} must cover all reachable free space, {uncoveredCells} cells uncovered {firstUncovered}.");
+
+    var cleanupMapPoints = cleanupSimulator.MapPoints.ToArray();
+    var cleanupWallPoints = cleanupSimulator.WallPoints.ToArray();
+    var cleanupTemporaryPoints = cleanupSimulator.TemporaryPoints.ToArray();
+    var cleanupLaserCells = cleanupSimulator.LaserCells.ToArray();
+    cleanupSimulator.StartCleanup(coveragePlan.Path);
+    Require(cleanupSimulator.IsCleaning && !cleanupSimulator.IsCleaningComplete && cleanupSimulator.IsComplete,
+        $"Starting cleanup on the saved {map} map must keep the map complete.");
+    var cleanupSteps = 0;
+    var cleanupLostSteps = 0;
+    while (cleanupSimulator.IsCleaning && cleanupSteps < 20000)
+    {
+        cleanupSimulator.StepCleanup();
+        cleanupSteps++;
+        if (cleanupSimulator.IsLocalizationLost)
+        {
+            cleanupLostSteps++;
+        }
+    }
+
+    Require(cleanupSteps > 0 && cleanupLostSteps * 10 <= cleanupSteps,
+        $"Cleanup of {map} must keep localization, lost at {cleanupLostSteps} of {cleanupSteps} steps.");
+
+    Require(cleanupSimulator.IsCleaningComplete && !cleanupSimulator.IsCleaning && cleanupSimulator.IsComplete,
+        $"Cleanup of {map} must complete along the planned path, ended after {cleanupSteps} steps.");
+    var cleanupReturnDistance = Math.Sqrt(
+        Math.Pow(cleanupSimulator.EstimatedPose.X - originPose.X, 2) +
+        Math.Pow(cleanupSimulator.EstimatedPose.Y - originPose.Y, 2));
+    Require(cleanupReturnDistance <= 0.35,
+        $"The clean-up robot must return to the origin of the saved {map} map, distance was {cleanupReturnDistance:F2} m.");
+    Require(cleanupSimulator.MapPoints.SequenceEqual(cleanupMapPoints) &&
+        cleanupSimulator.WallPoints.SequenceEqual(cleanupWallPoints) &&
+        cleanupSimulator.TemporaryPoints.SequenceEqual(cleanupTemporaryPoints) &&
+        cleanupSimulator.LaserCells.SequenceEqual(cleanupLaserCells),
+        $"Cleaning the saved {map} map must not change the map.");
+
+    if (map == SimulatedMap.TwoRooms)
+    {
+        try
+        {
+            cleanupSimulator.StartCleanup([new PointF(0, 0)]);
+            throw new Exception("Cleanup must require a path with at least two points.");
+        }
+        catch (ArgumentException)
+        {
+        }
+    }
 }
 
 var incompleteSimulator = new SlamSimulator();
@@ -653,6 +879,29 @@ try
 catch (InvalidOperationException)
 {
 }
+
+try
+{
+    incompleteSimulator.StartCleanup([new PointF(0, 0), new PointF(1, 0)]);
+    throw new Exception("Cleanup must require a completed map.");
+}
+catch (InvalidOperationException)
+{
+}
+
+try
+{
+    incompleteSimulator.StepCleanup();
+    throw new Exception("Stepping the cleanup must require a started cleanup.");
+}
+catch (InvalidOperationException)
+{
+}
+
+var emptyCoveragePlan = CoveragePathPlanner.Plan(
+    Array.Empty<PointF>(), Array.Empty<int>(), new Pose2D(0, 0, 0));
+Require(emptyCoveragePlan.Path.Count == 0,
+    "Coverage planning without mapped free space must return an empty path.");
 
 // Configurable beam counts in the simulator, parser and saved maps.
 static PointF[] ParseBeamScan(LidarScanParser parser)

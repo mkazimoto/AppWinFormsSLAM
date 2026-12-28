@@ -19,6 +19,7 @@ internal sealed class MainForm : Form
     private readonly Stopwatch _animationClock = new();
     private readonly Button _runButton = new();
     private readonly Button _resetButton = new();
+    private readonly Button _cleanupButton = new();
     private readonly Button _usbButton = new();
     private readonly Button _navigateButton = new();
     private readonly List<Button> _commandButtons = [];
@@ -32,11 +33,13 @@ internal sealed class MainForm : Form
     private readonly BufferedStatusLabel _inputStatusLabel = new();
     private Esp32LidarSerialReceiver? _serialReceiver;
     private IReadOnlyList<PointF>? _latestScan;
+    private IReadOnlyList<PointF> _plannedPath = Array.Empty<PointF>();
     private bool _processingScans;
     private Pose2D _animationStart;
     private Pose2D _animationTarget;
     private bool _completionPending;
     private bool _navigationCompletionPending;
+    private bool _cleanupCompletionPending;
     private bool _changingMapSelection;
     private bool _changingBeamSelection;
     private int _beamCount = LidarBeamSettings.Default;
@@ -123,6 +126,16 @@ internal sealed class MainForm : Form
         _resetButton.ForeColor = Color.White;
         _resetButton.FlatAppearance.BorderSize = 0;
         _resetButton.Click += (_, _) => ResetSimulation();
+
+        _cleanupButton.Text = "Limpeza";
+        _cleanupButton.Width = 100;
+        _cleanupButton.Height = 34;
+        _cleanupButton.FlatStyle = FlatStyle.Flat;
+        _cleanupButton.BackColor = Color.FromArgb(52, 85, 119);
+        _cleanupButton.ForeColor = Color.White;
+        _cleanupButton.FlatAppearance.BorderSize = 0;
+        _cleanupButton.Enabled = false;
+        _cleanupButton.Click += (_, _) => ToggleCleanup();
 
         var zoomLabel = new Label
         {
@@ -284,6 +297,7 @@ internal sealed class MainForm : Form
         var simulationActions = CreateControlRow();
         simulationActions.Controls.Add(_runButton);
         simulationActions.Controls.Add(resetButton);
+        simulationActions.Controls.Add(_cleanupButton);
         simulationActions.Controls.Add(zoomLabel);
         simulationActions.Controls.Add(zoomOutButton);
         simulationActions.Controls.Add(zoomInButton);
@@ -436,8 +450,8 @@ internal sealed class MainForm : Form
             }
 
             // The completion dialog has already reset the button; do not offer to continue afterwards.
-            if (_simulator.IsComplete && !_simulator.IsNavigating &&
-                !_completionPending && !_navigationCompletionPending)
+            if (_simulator.IsComplete && !_simulator.IsNavigating && !_simulator.IsCleaning &&
+                !_completionPending && !_navigationCompletionPending && !_cleanupCompletionPending)
             {
                 return;
             }
@@ -448,8 +462,8 @@ internal sealed class MainForm : Form
         }
         else
         {
-            if (_simulator.IsComplete && !_simulator.IsNavigating &&
-                !_completionPending && !_navigationCompletionPending)
+            if (_simulator.IsComplete && !_simulator.IsNavigating && !_simulator.IsCleaning &&
+                !_completionPending && !_navigationCompletionPending && !_cleanupCompletionPending)
             {
                 _simulator.StartNavigation();
                 _inputStatusLabel.Text = "Simulação: navegando pelo mapa salvo";
@@ -469,6 +483,64 @@ internal sealed class MainForm : Form
             _runButton.Text = "Pausar";
             _runButton.BackColor = Color.FromArgb(165, 111, 53);
         }
+    }
+
+    private void ToggleCleanup()
+    {
+        if (_serialReceiver is not null)
+        {
+            return;
+        }
+
+        if (_simulator.IsCleaning)
+        {
+            _simulator.StopCleanup();
+            _timer.Stop();
+            _animationTimer.Stop();
+            _animationClock.Reset();
+            _cleanupCompletionPending = false;
+            _runButton.Enabled = true;
+            _runButton.Text = "Iniciar";
+            _runButton.BackColor = Color.FromArgb(54, 132, 102);
+            _inputStatusLabel.Text = "Simulação: limpeza interrompida";
+            UpdateCleanupButton();
+            _mapCanvas.Invalidate();
+            return;
+        }
+
+        if (!_simulator.IsComplete || _simulator.IsNavigating)
+        {
+            return;
+        }
+
+        var plan = CoveragePathPlanner.Plan(_simulator.MapPoints, _simulator.LaserCells, _simulator.EstimatedPose);
+        if (plan.Path.Count < 2)
+        {
+            MessageBox.Show(this, "Não foi possível planejar a limpeza: não há área livre alcançável no mapa.",
+                "Limpeza", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        _plannedPath = plan.Path;
+        _simulator.StartCleanup(_plannedPath);
+        RefreshView();
+        _timer.Start();
+        _animationTimer.Start();
+        _runButton.Text = "Pausar";
+        _runButton.BackColor = Color.FromArgb(165, 111, 53);
+        _inputStatusLabel.Text = "Simulação: limpeza pelo caminho planejado";
+        UpdateCleanupButton();
+    }
+
+    private void UpdateCleanupButton()
+    {
+        var cleaning = _simulator.IsCleaning;
+        _cleanupButton.Text = cleaning ? "Parar limpeza" : "Limpeza";
+        _cleanupButton.BackColor = cleaning
+            ? Color.FromArgb(165, 111, 53)
+            : Color.FromArgb(52, 85, 119);
+        _cleanupButton.Enabled = _serialReceiver is null &&
+            (cleaning || (_simulator.IsComplete && !_simulator.IsNavigating));
     }
 
     private void ResetSimulation()
@@ -496,6 +568,7 @@ internal sealed class MainForm : Form
         }
 
         _simulator.Reset();
+        _plannedPath = Array.Empty<PointF>();
         RefreshView();
     }
 
@@ -530,6 +603,7 @@ internal sealed class MainForm : Form
         }
 
         StopSimulation();
+        _plannedPath = Array.Empty<PointF>();
         _simulator.LoadMap(option.Map);
         if (saved is not null)
         {
@@ -555,6 +629,7 @@ internal sealed class MainForm : Form
             Interlocked.Exchange(ref _latestScan, null);
             _usbMappingVersion++;
             _beamCount = beamCount;
+            _plannedPath = Array.Empty<PointF>();
             _simulator.SetBeamCount(beamCount);
             _simulator.BeginExternalMapping();
             ResetNavigationControls();
@@ -579,6 +654,7 @@ internal sealed class MainForm : Form
         }
 
         StopSimulation();
+        _plannedPath = Array.Empty<PointF>();
         _beamCount = beamCount;
         _simulator.SetBeamCount(beamCount);
         _simulator.Reset();
@@ -631,18 +707,26 @@ internal sealed class MainForm : Form
         _timer.Stop();
         _animationTimer.Stop();
         _animationClock.Reset();
+        _simulator.StopCleanup();
         _completionPending = false;
         _navigationCompletionPending = false;
+        _cleanupCompletionPending = false;
         _runButton.Enabled = true;
         _runButton.Text = "Iniciar";
         _runButton.BackColor = Color.FromArgb(54, 132, 102);
         _inputStatusLabel.Text = "Fonte: simulador";
+        UpdateCleanupButton();
     }
 
     private void AdvanceSimulation()
     {
         var navigating = _simulator.IsNavigating;
-        if (navigating)
+        var cleaning = _simulator.IsCleaning;
+        if (cleaning)
+        {
+            _simulator.StepCleanup();
+        }
+        else if (navigating)
         {
             _simulator.StepNavigation();
         }
@@ -654,7 +738,15 @@ internal sealed class MainForm : Form
         _animationStart = _mapCanvas.RobotPose;
         _animationTarget = _simulator.EstimatedPose;
         _animationClock.Reset();
-        if (navigating)
+        if (cleaning)
+        {
+            if (_simulator.IsCleaningComplete)
+            {
+                _timer.Stop();
+                _cleanupCompletionPending = true;
+            }
+        }
+        else if (navigating)
         {
             if (_simulator.IsNavigationComplete)
             {
@@ -695,6 +787,7 @@ internal sealed class MainForm : Form
         _mapCanvas.WallPoints = _simulator.WallPoints;
         _mapCanvas.TemporaryPoints = _simulator.TemporaryPoints;
         _mapCanvas.LaserCells = _simulator.LaserCells;
+        _mapCanvas.PlannedPath = _plannedPath;
         // Beams from an unknown pose would be drawn rotated over the map.
         _mapCanvas.CurrentScan = _simulator.IsLocalizationLost ? Array.Empty<PointF>() : _simulator.CurrentScan;
         _mapCanvas.ScanPose = _simulator.EstimatedPose;
@@ -713,6 +806,7 @@ internal sealed class MainForm : Form
 
         _mapCanvas.Invalidate();
         UpdateStatus();
+        UpdateCleanupButton();
     }
 
     private void UpdateAnimation()
@@ -747,6 +841,15 @@ internal sealed class MainForm : Form
             MessageBox.Show(this, "Navegação concluída: robô de volta ao ponto de origem.", "SLAM",
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
+        else if (progress >= 1 && _cleanupCompletionPending)
+        {
+            _animationTimer.Stop();
+            _cleanupCompletionPending = false;
+            _inputStatusLabel.Text = "Simulação: limpeza concluída";
+            SetSavedMapState();
+            MessageBox.Show(this, "Limpeza concluída: robô de volta ao ponto de origem.", "SLAM",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
     }
 
     private void SetSavedMapState()
@@ -754,6 +857,7 @@ internal sealed class MainForm : Form
         _runButton.Enabled = true;
         _runButton.Text = "Iniciar";
         _runButton.BackColor = Color.FromArgb(54, 132, 102);
+        UpdateCleanupButton();
     }
 
     private void ShowStorageError(string message, Exception ex) =>
@@ -857,6 +961,7 @@ internal sealed class MainForm : Form
         Interlocked.Exchange(ref _latestScan, null);
         _usbMappingVersion++;
         _serialReceiver = receiver;
+        _plannedPath = Array.Empty<PointF>();
         _simulator.SetBeamCount(_beamCount);
         _simulator.BeginExternalMapping();
         _navigator.Stop();
@@ -915,6 +1020,7 @@ internal sealed class MainForm : Form
         if (resetSimulation)
         {
             StopSimulation();
+            _plannedPath = Array.Empty<PointF>();
             _simulator.LoadMap(_simulator.CurrentMap);
             RefreshView();
         }
@@ -956,6 +1062,8 @@ internal sealed class MainForm : Form
         {
             button.Enabled = connected && !_navigator.IsActive;
         }
+
+        UpdateCleanupButton();
     }
 
     private void SendManualCommand(RobotCommand command)
