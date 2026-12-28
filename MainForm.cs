@@ -265,7 +265,7 @@ internal sealed class MainForm : Form
         simulationControls.Controls.Add(mapControls, 0, 1);
         simulationGroup.Controls.Add(simulationControls);
 
-        var esp32Group = CreateControlGroup("ESP32");
+        var esp32Group = CreateControlGroup("ESP32 - Lidar LDS01RR");
         var esp32Controls = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
