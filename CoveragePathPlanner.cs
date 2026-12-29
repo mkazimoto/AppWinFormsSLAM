@@ -23,12 +23,13 @@ internal static class CoveragePathPlanner
         (int)Math.Ceiling(SlamSimulator.GridHeight * SlamSimulator.GridResolution / PlanningResolution);
 
     public static CoveragePlan Plan(
-        IReadOnlyList<PointF> mapPoints,
+        IReadOnlyList<PointF> wallPoints,
+        IReadOnlyList<PointF> temporaryPoints,
         IReadOnlyList<int> laserCells,
         Pose2D origin)
     {
         var planner = new Planner();
-        return new CoveragePlan(planner.Build(mapPoints, laserCells, origin));
+        return new CoveragePlan(planner.Build(wallPoints, temporaryPoints, laserCells, origin));
     }
 
     private sealed class Planner
@@ -44,7 +45,11 @@ internal static class CoveragePathPlanner
         private readonly List<int> _pathCells = [];
         private readonly List<PointF> _waypoints = [];
 
-        public List<PointF> Build(IReadOnlyList<PointF> mapPoints, IReadOnlyList<int> laserCells, Pose2D origin)
+        public List<PointF> Build(
+            IReadOnlyList<PointF> wallPoints,
+            IReadOnlyList<PointF> temporaryPoints,
+            IReadOnlyList<int> laserCells,
+            Pose2D origin)
         {
             Array.Clear(_passable);
             foreach (var index in laserCells)
@@ -54,9 +59,24 @@ internal static class CoveragePathPlanner
                 _passable[y * Width + x] = true;
             }
 
+            foreach (var point in temporaryPoints)
+            {
+                var fineX = (int)Math.Round((point.X - SlamSimulator.GridOriginX) / SlamSimulator.GridResolution);
+                var fineY = (int)Math.Round((point.Y - SlamSimulator.GridOriginY) / SlamSimulator.GridResolution);
+                if (fineX < 0 || fineX >= SlamSimulator.GridWidth ||
+                    fineY < 0 || fineY >= SlamSimulator.GridHeight)
+                {
+                    continue;
+                }
+
+                var x = fineX / FineCellsPerPlanningCell;
+                var y = fineY / FineCellsPerPlanningCell;
+                _passable[y * Width + x] = true;
+            }
+
             var clearanceSquared = ObstacleClearance * ObstacleClearance;
             var radius = (int)Math.Ceiling(ObstacleClearance / PlanningResolution);
-            foreach (var point in mapPoints)
+            foreach (var point in wallPoints)
             {
                 var centerX = (point.X - SlamSimulator.GridOriginX) / PlanningResolution;
                 var centerY = (point.Y - SlamSimulator.GridOriginY) / PlanningResolution;

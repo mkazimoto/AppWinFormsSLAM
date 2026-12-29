@@ -686,7 +686,7 @@ foreach (var map in Enum.GetValues<SimulatedMap>())
     cleanupSimulator.RestoreMap(saved);
     var originPose = cleanupSimulator.EstimatedPose;
     var coveragePlan = CoveragePathPlanner.Plan(
-        cleanupSimulator.MapPoints, cleanupSimulator.LaserCells, originPose);
+        cleanupSimulator.WallPoints, cleanupSimulator.TemporaryPoints, cleanupSimulator.LaserCells, originPose);
     Require(coveragePlan.Path.Count >= 2,
         $"Coverage planning for {map} must produce a path, got {coveragePlan.Path.Count} points.");
     var planStart = coveragePlan.Path[0];
@@ -706,10 +706,10 @@ foreach (var map in Enum.GetValues<SimulatedMap>())
             point.X >= planBoundsMinX && point.X <= planBoundsMaxX &&
             point.Y >= planBoundsMinY && point.Y <= planBoundsMaxY,
             $"The coverage path for {map} must stay inside the map bounds, got ({point.X:F2}, {point.Y:F2}).");
-        foreach (var mapPoint in cleanupSimulator.MapPoints)
+        foreach (var wallPoint in cleanupSimulator.WallPoints)
         {
-            var dx = point.X - mapPoint.X;
-            var dy = point.Y - mapPoint.Y;
+            var dx = point.X - wallPoint.X;
+            var dy = point.Y - wallPoint.Y;
             var distanceSquared = dx * dx + dy * dy;
             if (distanceSquared < minimumClearanceSquared)
             {
@@ -719,7 +719,7 @@ foreach (var map in Enum.GetValues<SimulatedMap>())
     }
 
     Require(minimumClearanceSquared >= 0.15 * 0.15,
-        $"The coverage path for {map} must keep clear of obstacles, minimum distance {Math.Sqrt(minimumClearanceSquared):F3} m.");
+        $"The coverage path for {map} must keep clear of fixed walls, minimum distance {Math.Sqrt(minimumClearanceSquared):F3} m.");
 
     const double testResolution = 0.1;
     const double coverageTolerance = CoveragePathPlanner.SweepSpacing / 2 + 0.2;
@@ -733,12 +733,27 @@ foreach (var map in Enum.GetValues<SimulatedMap>())
         testPassable[y * testWidth + x] = true;
     }
 
+    foreach (var temporaryPoint in cleanupSimulator.TemporaryPoints)
+    {
+        var fineX = (int)Math.Round((temporaryPoint.X - SlamSimulator.GridOriginX) / SlamSimulator.GridResolution);
+        var fineY = (int)Math.Round((temporaryPoint.Y - SlamSimulator.GridOriginY) / SlamSimulator.GridResolution);
+        if (fineX < 0 || fineX >= SlamSimulator.GridWidth ||
+            fineY < 0 || fineY >= SlamSimulator.GridHeight)
+        {
+            continue;
+        }
+
+        var x = fineX / 4;
+        var y = fineY / 4;
+        testPassable[y * testWidth + x] = true;
+    }
+
     var clearanceSquared = CoveragePathPlanner.ObstacleClearance * CoveragePathPlanner.ObstacleClearance;
     var blockRadius = (int)Math.Ceiling(CoveragePathPlanner.ObstacleClearance / testResolution);
-    foreach (var mapPoint in cleanupSimulator.MapPoints)
+    foreach (var wallPoint in cleanupSimulator.WallPoints)
     {
-        var centerX = (mapPoint.X - SlamSimulator.GridOriginX) / testResolution;
-        var centerY = (mapPoint.Y - SlamSimulator.GridOriginY) / testResolution;
+        var centerX = (wallPoint.X - SlamSimulator.GridOriginX) / testResolution;
+        var centerY = (wallPoint.Y - SlamSimulator.GridOriginY) / testResolution;
         var baseX = (int)Math.Floor(centerX);
         var baseY = (int)Math.Floor(centerY);
         for (var cy = Math.Max(0, baseY - blockRadius); cy <= Math.Min(testHeight - 1, baseY + blockRadius); cy++)
@@ -946,9 +961,61 @@ catch (InvalidOperationException)
 }
 
 var emptyCoveragePlan = CoveragePathPlanner.Plan(
-    Array.Empty<PointF>(), Array.Empty<int>(), new Pose2D(0, 0, 0));
+    Array.Empty<PointF>(), Array.Empty<PointF>(), Array.Empty<int>(), new Pose2D(0, 0, 0));
 Require(emptyCoveragePlan.Path.Count == 0,
     "Coverage planning without mapped free space must return an empty path.");
+
+// Temporary obstacles must be ignored by the coverage plan, even when they cut the mapped area.
+{
+    const int minX = 220;
+    const int maxX = 340;
+    const int minY = 180;
+    const int maxY = 300;
+    const int temporaryMinX = 276;
+    const int temporaryMaxX = 283;
+    var temporaryPoints = new List<PointF>();
+    for (var x = temporaryMinX; x <= temporaryMaxX; x++)
+    {
+        for (var y = minY; y <= maxY; y++)
+        {
+            temporaryPoints.Add(WallCell(x, y));
+        }
+    }
+
+    var wallPoints = new List<PointF>();
+    var laserCells = new List<int>();
+    for (var x = minX; x <= maxX; x++)
+    {
+        if (x >= temporaryMinX && x <= temporaryMaxX)
+        {
+            continue;
+        }
+
+        for (var y = minY; y <= maxY; y++)
+        {
+            laserCells.Add(y * SlamSimulator.GridWidth + x);
+        }
+    }
+
+    for (var x = minX; x <= maxX; x++)
+    {
+        wallPoints.Add(WallCell(x, minY));
+        wallPoints.Add(WallCell(x, maxY));
+    }
+
+    for (var y = minY; y <= maxY; y++)
+    {
+        wallPoints.Add(WallCell(minX, y));
+        wallPoints.Add(WallCell(maxX, y));
+    }
+
+    var temporaryCoveragePlan = CoveragePathPlanner.Plan(
+        wallPoints, temporaryPoints, laserCells, new Pose2D(0, 0, 0));
+    Require(temporaryCoveragePlan.Path.Count >= 2 &&
+        temporaryCoveragePlan.Path.Min(point => point.X) < -0.9f &&
+        temporaryCoveragePlan.Path.Max(point => point.X) > 0.9f,
+        "The coverage plan must cross temporary obstacles and cover both sides.");
+}
 
 // Configurable beam counts in the simulator, parser and saved maps.
 static PointF[] ParseBeamScan(LidarScanParser parser)

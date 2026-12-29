@@ -513,7 +513,8 @@ internal sealed class MainForm : Form
             return;
         }
 
-        var plan = CoveragePathPlanner.Plan(_simulator.MapPoints, _simulator.LaserCells, _simulator.EstimatedPose);
+        var plan = CoveragePathPlanner.Plan(
+            _simulator.WallPoints, _simulator.TemporaryPoints, _simulator.LaserCells, _simulator.EstimatedPose);
         if (plan.Path.Count < 2)
         {
             MessageBox.Show(this, "Não foi possível planejar a limpeza: não há área livre alcançável no mapa.",
