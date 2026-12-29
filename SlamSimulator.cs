@@ -9,6 +9,9 @@ internal sealed class SlamSimulator
     private const double MatchDistanceSquared = MatchDistance * MatchDistance;
     private const double WallMergeDistance = 0.05;
     private const double WallMergeDistanceSquared = WallMergeDistance * WallMergeDistance;
+    private const double WallCorrectionRangeRatio = 0.75;
+    private const double WallCorrectionRangeScale = 0.02;
+    private const double WallCorrectionMaxDistance = 0.12;
     private const byte MaxCellConfidence = 6;
     private const byte FixedWallConfidence = 3;
     private const double FreeSpaceEndpointClearance = 0.25;
@@ -21,10 +24,13 @@ internal sealed class SlamSimulator
     internal const int GridWidth = 561;
     internal const int GridHeight = 481;
     private const double StepDistance = 0.045;
+    private const double LidarRangeNoiseBase = 0.001;
+    private const double LidarRangeNoiseScale = 0.002;
     private const double TurnAngle = 0.09;
     private const double CleanupStepDistance = 0.1;
     private const double CleanupTurnAngle = Math.PI / 12;
     private static readonly int MatchRadiusCells = (int)Math.Ceiling(MatchDistance / GridResolution);
+    private static readonly int WallCorrectionRadiusCells = (int)Math.Ceiling(WallCorrectionMaxDistance / GridResolution);
     private static readonly int[] DistanceSquaredOffsets = CreateDistanceSquaredOffsets();
 
     private static int[] CreateDistanceSquaredOffsets()
@@ -145,6 +151,8 @@ internal sealed class SlamSimulator
     private readonly List<PointF> _temporaryPoints = [];
     private readonly List<int> _occupiedCells = [];
     private readonly byte[] _confidence = new byte[GridWidth * GridHeight];
+    // Smallest beam range that has supported each cell; closer beams are more precise and can correct it.
+    private readonly float[] _cellRange = new float[GridWidth * GridHeight];
     private readonly int[] _lastHitStamp = new int[GridWidth * GridHeight];
     private readonly int[] _lastFreeStamp = new int[GridWidth * GridHeight];
     private readonly int[] _lastCreditedStamp = new int[GridWidth * GridHeight];
@@ -160,6 +168,7 @@ internal sealed class SlamSimulator
     private readonly List<int> _addedCells = [];
     private int[] _endpointX = new int[LidarBeamSettings.MaxBeamCount];
     private int[] _endpointY = new int[LidarBeamSettings.MaxBeamCount];
+    private float[] _endpointRange = new float[LidarBeamSettings.MaxBeamCount];
     private bool _mapListsDirty;
     private int _removedMinX;
     private int _removedMinY;
@@ -284,6 +293,7 @@ internal sealed class SlamSimulator
         }
 
         Array.Clear(_confidence);
+        Array.Clear(_cellRange);
         Array.Clear(_lastHitStamp);
         Array.Clear(_lastFreeStamp);
         Array.Clear(_lastCreditedStamp);
@@ -358,6 +368,7 @@ internal sealed class SlamSimulator
         _temporaryPoints.Clear();
         _occupiedCells.Clear();
         Array.Clear(_confidence);
+        Array.Clear(_cellRange);
         Array.Clear(_lastHitStamp);
         Array.Clear(_lastFreeStamp);
         Array.Clear(_lastCreditedStamp);
@@ -392,6 +403,7 @@ internal sealed class SlamSimulator
         _temporaryPoints.Clear();
         _occupiedCells.Clear();
         Array.Clear(_confidence);
+        Array.Clear(_cellRange);
         Array.Clear(_lastHitStamp);
         Array.Clear(_lastFreeStamp);
         Array.Clear(_lastCreditedStamp);
@@ -761,7 +773,8 @@ internal sealed class SlamSimulator
             var distance = CastRay(pose.X, pose.Y, Math.Cos(worldAngle), Math.Sin(worldAngle));
             if (distance < MaxRange)
             {
-                distance = Math.Max(0.08, distance + NextNoise(0.008));
+                // Near returns are more precise than distant ones, matching the physical lidar error.
+                distance = Math.Max(0.08, distance + NextNoise(LidarRangeNoiseBase + distance * LidarRangeNoiseScale));
                 returns[count++] = new PointF(
                     (float)(distance * Math.Cos(localAngle)),
                     (float)(distance * Math.Sin(localAngle)));
@@ -833,6 +846,7 @@ internal sealed class SlamSimulator
             var capacity = Math.Max(count, _endpointX.Length * 2);
             _endpointX = new int[capacity];
             _endpointY = new int[capacity];
+            _endpointRange = new float[capacity];
         }
 
         for (var i = 0; i < count; i++)
@@ -844,6 +858,7 @@ internal sealed class SlamSimulator
             var y = (int)Math.Round((worldY - GridOriginY) / GridResolution);
             _endpointX[i] = x;
             _endpointY[i] = y;
+            _endpointRange[i] = (float)Math.Sqrt(point.X * point.X + point.Y * point.Y);
             if (x >= 0 && x < GridWidth && y >= 0 && y < GridHeight)
             {
                 _lastHitStamp[y * GridWidth + x] = stamp;
@@ -867,10 +882,26 @@ internal sealed class SlamSimulator
             }
 
             _processedStamp[index] = stamp;
+            var range = _endpointRange[i];
 
             if (_confidence[index] > 0)
             {
                 CreditHit(index, stamp);
+                UpdateCellRange(index, range);
+                continue;
+            }
+
+            var corrected = TryCorrectWall(endpointX, endpointY, range, stamp);
+            if (corrected != 0)
+            {
+                _confidence[index] = corrected;
+                _cellRange[index] = range;
+                _occupiedCells.Add(index);
+                _addedCells.Add(index);
+                _lastHitStamp[index] = stamp;
+                _lastCreditedStamp[index] = stamp;
+                _lastAddedStamp[index] = stamp;
+                added = true;
                 continue;
             }
 
@@ -889,6 +920,7 @@ internal sealed class SlamSimulator
             }
 
             _confidence[index] = 1;
+            _cellRange[index] = range;
             _occupiedCells.Add(index);
             _addedCells.Add(index);
             _lastHitStamp[index] = stamp;
@@ -1082,6 +1114,122 @@ internal sealed class SlamSimulator
         }
 
         return false;
+    }
+
+    // Closer beams measure the same wall more accurately, so they reposition walls
+    // that were defined by more distant beams instead of merely reinforcing them.
+    private byte TryCorrectWall(int targetX, int targetY, double range, int stamp)
+    {
+        var bestCandidate = -1;
+        var bestDistance = double.PositiveInfinity;
+        var minY = Math.Max(0, targetY - WallCorrectionRadiusCells);
+        var maxY = Math.Min(GridHeight - 1, targetY + WallCorrectionRadiusCells);
+        var minX = Math.Max(0, targetX - WallCorrectionRadiusCells);
+        var maxX = Math.Min(GridWidth - 1, targetX + WallCorrectionRadiusCells);
+        for (var y = minY; y <= maxY; y++)
+        {
+            var dy = (y - targetY) * GridResolution;
+            var dySquared = dy * dy;
+            var rowStart = y * GridWidth;
+            for (var x = minX; x <= maxX; x++)
+            {
+                var candidate = rowStart + x;
+                if (_confidence[candidate] == 0 ||
+                    _lastAddedStamp[candidate] == stamp ||
+                    _lastHitStamp[candidate] == stamp)
+                {
+                    continue;
+                }
+
+                var definingRange = _cellRange[candidate];
+                if (definingRange <= 0f || range >= definingRange * WallCorrectionRangeRatio)
+                {
+                    continue;
+                }
+
+                var gate = Math.Min(
+                    WallCorrectionMaxDistance,
+                    Math.Max(WallMergeDistance, definingRange * WallCorrectionRangeScale));
+                var dx = (x - targetX) * GridResolution;
+                var distance = dx * dx + dySquared;
+                if (distance > gate * gate || distance >= bestDistance)
+                {
+                    continue;
+                }
+
+                bestDistance = distance;
+                bestCandidate = candidate;
+            }
+        }
+
+        if (bestCandidate < 0)
+        {
+            return 0;
+        }
+
+        var mergedConfidence = _confidence[bestCandidate];
+        var mergeRadius = (int)Math.Ceiling(WallMergeDistance / GridResolution);
+        var mergeMinY = Math.Max(0, targetY - mergeRadius);
+        var mergeMaxY = Math.Min(GridHeight - 1, targetY + mergeRadius);
+        var mergeMinX = Math.Max(0, targetX - mergeRadius);
+        var mergeMaxX = Math.Min(GridWidth - 1, targetX + mergeRadius);
+        for (var y = mergeMinY; y <= mergeMaxY; y++)
+        {
+            var dy = (y - targetY) * GridResolution;
+            var dySquared = dy * dy;
+            var rowStart = y * GridWidth;
+            for (var x = mergeMinX; x <= mergeMaxX; x++)
+            {
+                var candidate = rowStart + x;
+                if (_confidence[candidate] == 0 ||
+                    _lastAddedStamp[candidate] == stamp ||
+                    _lastHitStamp[candidate] == stamp)
+                {
+                    continue;
+                }
+
+                var definingRange = _cellRange[candidate];
+                if (definingRange <= 0f || range >= definingRange * WallCorrectionRangeRatio)
+                {
+                    continue;
+                }
+
+                var dx = (x - targetX) * GridResolution;
+                if (dx * dx + dySquared > WallMergeDistanceSquared + 1e-6)
+                {
+                    continue;
+                }
+
+                if (_confidence[candidate] > mergedConfidence)
+                {
+                    mergedConfidence = _confidence[candidate];
+                }
+
+                _confidence[candidate] = 0;
+            }
+        }
+
+        if (_confidence[bestCandidate] != 0)
+        {
+            if (_confidence[bestCandidate] > mergedConfidence)
+            {
+                mergedConfidence = _confidence[bestCandidate];
+            }
+
+            _confidence[bestCandidate] = 0;
+        }
+
+        _mapListsDirty = true;
+        return mergedConfidence;
+    }
+
+    private void UpdateCellRange(int index, double range)
+    {
+        var stored = _cellRange[index];
+        if (stored <= 0f || range < stored)
+        {
+            _cellRange[index] = (float)range;
+        }
     }
 
     private void CreditHit(int index, int stamp)

@@ -172,8 +172,8 @@ foreach (var (move, heading) in new[] { (0.3, 57d), (0.8, 27d), (0.8, 140d) })
     Require(!simulator.IsLocalizationLost && Math.Abs(moved.X) < 0.05 && Math.Abs(moved.Y - move) < 0.05 &&
         AngleError(moved.Theta, (90 - heading) * Math.PI / 180) < Math.PI / 180,
         $"The robot must adapt to a {move} m move at {heading}°, got {moved}.");
-    Require(walls.All(simulator.MapPoints.Contains) && simulator.MapPoints.Count < walls.Length + 30,
-        "A relocated robot must not move, erase or thicken mapped walls.");
+    Require(simulator.MapPoints.All(IsRoomWall) && simulator.MapPoints.Count < walls.Length + 30,
+        "A relocated robot must keep mapped walls in place without thickening them.");
 }
 
 // Most of the view is blocked by an object that does not line up with the walls.
@@ -208,6 +208,30 @@ var detailCells = simulator.CurrentScan.TakeLast(2).Select(point =>
 }).ToArray();
 Require(detailCells[0] != detailCells[1] && detailCells.All(simulator.MapPoints.Contains),
     "Measurements 2.5 cm apart must occupy distinct map cells.");
+
+// A wall first defined by distant beams is refined when closer, more precise beams measure it.
+var correctionSimulator = new SlamSimulator();
+correctionSimulator.BeginExternalMapping();
+var addScanToMap = typeof(SlamSimulator).GetMethod("AddScanToMap", BindingFlags.Instance | BindingFlags.NonPublic)
+    ?? throw new Exception("The map scanner is unavailable.");
+var distantWall = Enumerable.Range(0, 21).Select(i => new PointF(2.03f, -0.5f + i * 0.05f)).ToArray();
+for (var i = 0; i < 3; i++)
+{
+    addScanToMap.Invoke(correctionSimulator, [distantWall, new Pose2D(0, 0, 0)]);
+}
+
+Require(correctionSimulator.WallPoints.Count > 0 &&
+    correctionSimulator.WallPoints.All(point => Math.Abs(point.X - 2.025f) < 0.001f),
+    "Distant beams must define the wall where they measured it.");
+var nearWall = Enumerable.Range(0, 21).Select(i => new PointF(1f, -0.5f + i * 0.05f)).ToArray();
+addScanToMap.Invoke(correctionSimulator, [nearWall, new Pose2D(1, 0, 0)]);
+Require(correctionSimulator.WallPoints.Count > 0 &&
+    correctionSimulator.WallPoints.All(point => Math.Abs(point.X - 2f) < 0.001f),
+    "Closer beams must correct a wall defined by distant beams.");
+addScanToMap.Invoke(correctionSimulator, [distantWall, new Pose2D(0, 0, 0)]);
+Require(correctionSimulator.WallPoints.All(point => Math.Abs(point.X - 2f) < 0.001f),
+    "A distant beam must not move a wall already corrected by closer beams.");
+
 simulator.BeginExternalMapping();
 Require(simulator.IsAwaitingInitialAlignment && simulator.ScanCount == 0 && simulator.MapPoints.Count == 0,
     "Starting a new USB mapping session must reset the alignment.");
@@ -244,8 +268,10 @@ for (var i = 0; i < 100; i++)
         $"The simulator must localize the robot against the static map without rotating it: step {i}, " +
         $"lost={simulator.IsLocalizationLost}, heading error={headingError * 180 / Math.PI:F2}°.");
 }
-Require(preservedWalls.All(simulator.MapPoints.Contains),
-    "The simulator must never remove walls already mapped.");
+Require(preservedWalls.All(point => simulator.MapPoints.Contains(point) ||
+        simulator.MapPoints.Any(current =>
+            Math.Abs(current.X - point.X) <= 0.13 && Math.Abs(current.Y - point.Y) <= 0.13)),
+    "Closer beams may only refine mapped walls within their measurement error.");
 
 // A temporary obstacle is confirmed while present, then removed by free beams after it moves away.
 static PointF MapToSensor(PointF mapPoint, Pose2D pose)
