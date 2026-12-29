@@ -66,7 +66,7 @@ internal sealed class MainForm : Form
         _beamCount = _beamSettingsStorage.Load()?.BeamCount ?? LidarBeamSettings.Default;
         _simulator.SetBeamCount(_beamCount);
         _simulator.Reset();
-        Text = "LDS-01RR | Mapeamento e Localização Simultâneos -SLAM 2D";
+        Text = "SLAM 2D - Mapeamento e Localização Simultâneos - WinForms";
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(900, 620);
         Size = new Size(1200, 800);
@@ -175,7 +175,7 @@ internal sealed class MainForm : Form
 
         var title = new Label
         {
-            Text = "DEMO SLAM 2D",
+            Text = "SLAM 2D - Mapeamento e Localização Simultâneos - WinForms",
             AutoSize = true,
             ForeColor = Color.FromArgb(158, 185, 207),
             Font = new Font("Segoe UI Semibold", 10),
