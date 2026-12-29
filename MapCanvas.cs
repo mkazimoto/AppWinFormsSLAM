@@ -14,6 +14,7 @@ internal sealed class MapCanvas : Control
     private static readonly Font GridFont = new("Segoe UI", 8);
     private static readonly SolidBrush WallOutlineBrush = new(Color.FromArgb(14, 20, 26));
     private static readonly SolidBrush WallPointBrush = new(Color.Black);
+    private static readonly Pen LegendWallPen = new(WallPointBrush.Color, 3);
     private static readonly SolidBrush TemporaryObstacleOutlineBrush = new(Color.FromArgb(80, 45, 10));
     private static readonly SolidBrush TemporaryObstacleBrush = new(Color.FromArgb(245, 150, 60));
     private static readonly Pen ScanPen = new(Color.White, 1);
@@ -44,6 +45,14 @@ internal sealed class MapCanvas : Control
     private readonly Bitmap _laserHistory = new(
         SlamSimulator.GridWidth, SlamSimulator.GridHeight, PixelFormat.Format32bppArgb);
     private IReadOnlyList<int> _laserCells = Array.Empty<int>();
+    private IReadOnlyList<PointF> _wallPoints = Array.Empty<PointF>();
+    private IReadOnlyList<PointF[]> _wallLines = Array.Empty<PointF[]>();
+    private PointF[][] _wallLineScreen = Array.Empty<PointF[]>();
+    private bool _wallLinesDirty = true;
+    private int _wallRevision = -1;
+    private Pen? _wallLinePen;
+    private Pen? _wallOutlinePen;
+    private float _wallPenCellSize = float.NaN;
     private IReadOnlyList<PointF> _plannedPath = Array.Empty<PointF>();
     private PointF[] _plannedPathScreen = Array.Empty<PointF>();
     private PointF[] _traversedPathScreen = Array.Empty<PointF>();
@@ -84,7 +93,34 @@ internal sealed class MapCanvas : Control
         ResetLaserHistory();
     }
 
-    public IReadOnlyList<PointF> WallPoints { get; set; } = Array.Empty<PointF>();
+    public IReadOnlyList<PointF> WallPoints
+    {
+        get => _wallPoints;
+        set
+        {
+            if (!ReferenceEquals(_wallPoints, value))
+            {
+                _wallPoints = value;
+                _wallLinesDirty = true;
+                Invalidate();
+            }
+        }
+    }
+
+    public int WallRevision
+    {
+        get => _wallRevision;
+        set
+        {
+            if (_wallRevision != value)
+            {
+                _wallRevision = value;
+                _wallLinesDirty = true;
+                Invalidate();
+            }
+        }
+    }
+
     public IReadOnlyList<PointF> TemporaryPoints { get; set; } = Array.Empty<PointF>();
 
     public IReadOnlyList<int> LaserCells
@@ -286,6 +322,8 @@ internal sealed class MapCanvas : Control
             _legendPath?.Dispose();
             _headingPen?.Dispose();
             _arrowCap?.Dispose();
+            _wallLinePen?.Dispose();
+            _wallOutlinePen?.Dispose();
         }
 
         base.Dispose(disposing);
@@ -327,8 +365,78 @@ internal sealed class MapCanvas : Control
         graphics.DrawString("metros", GridFont, GridTextBrush, 20, size.Height - 22);
     }
 
-    private void DrawWallPoints(Graphics graphics, PointF center, float scale) =>
-        DrawPoints(graphics, WallPoints, center, scale, WallPointBrush, WallOutlineBrush);
+    private void DrawWallPoints(Graphics graphics, PointF center, float scale)
+    {
+        if (_wallLinesDirty)
+        {
+            _wallLines = WallLineBuilder.Build(_wallPoints);
+            _wallLineScreen = new PointF[_wallLines.Count][];
+            for (var i = 0; i < _wallLines.Count; i++)
+            {
+                _wallLineScreen[i] = new PointF[_wallLines[i].Length];
+            }
+
+            _wallLinesDirty = false;
+        }
+
+        if (_wallLines.Count == 0)
+        {
+            return;
+        }
+
+        var cellSize = scale * (float)SlamSimulator.GridResolution;
+        if (_wallLinePen is null || _wallOutlinePen is null || _wallPenCellSize != cellSize)
+        {
+            _wallLinePen?.Dispose();
+            _wallOutlinePen?.Dispose();
+            _wallLinePen = new Pen(WallPointBrush.Color, Math.Max(1.6f, cellSize * 1.4f))
+            {
+                LineJoin = LineJoin.Round,
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round
+            };
+            _wallOutlinePen = new Pen(WallOutlineBrush.Color, Math.Max(2.6f, cellSize * 2.2f))
+            {
+                LineJoin = LineJoin.Round,
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round
+            };
+            _wallPenCellSize = cellSize;
+        }
+
+        var outlineSize = cellSize * 1.7f;
+        for (var i = 0; i < _wallLines.Count; i++)
+        {
+            var line = _wallLines[i];
+            if (line.Length == 1)
+            {
+                var screen = ToScreen(line[0].X, line[0].Y, center, scale);
+                graphics.FillRectangle(
+                    WallOutlineBrush,
+                    screen.X - outlineSize / 2,
+                    screen.Y - outlineSize / 2,
+                    outlineSize,
+                    outlineSize);
+                graphics.FillRectangle(
+                    WallPointBrush,
+                    screen.X - cellSize / 2,
+                    screen.Y - cellSize / 2,
+                    cellSize,
+                    cellSize);
+                continue;
+            }
+
+            var screenPoints = _wallLineScreen[i];
+            for (var pointIndex = 0; pointIndex < line.Length; pointIndex++)
+            {
+                var point = line[pointIndex];
+                screenPoints[pointIndex] = ToScreen(point.X, point.Y, center, scale);
+            }
+
+            graphics.DrawLines(_wallOutlinePen, screenPoints);
+            graphics.DrawLines(_wallLinePen, screenPoints);
+        }
+    }
 
     private void DrawTemporaryPoints(Graphics graphics, PointF center, float scale) =>
         DrawPoints(graphics, TemporaryPoints, center, scale, TemporaryObstacleBrush, TemporaryObstacleOutlineBrush);
@@ -520,7 +628,7 @@ internal sealed class MapCanvas : Control
         }
 
         graphics.FillPath(LegendBackgroundBrush, _legendPath);
-        graphics.FillEllipse(WallPointBrush, left + 14, 31, 8, 8);
+        graphics.DrawLine(LegendWallPen, left + 12, 35, left + 24, 35);
         graphics.DrawString("Paredes fixas", LegendFont, LegendTextBrush, left + 28, 27);
         graphics.FillEllipse(TemporaryObstacleBrush, left + 14, 53, 8, 8);
         graphics.DrawString("Obstáculos temporários", LegendFont, LegendTextBrush, left + 28, 49);

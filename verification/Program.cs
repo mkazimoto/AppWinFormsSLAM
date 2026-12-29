@@ -1084,5 +1084,54 @@ finally
     Directory.Delete(beamDirectory, recursive: true);
 }
 
+static PointF WallCell(int x, int y) =>
+    new(
+        (float)(SlamSimulator.GridOriginX + x * SlamSimulator.GridResolution),
+        (float)(SlamSimulator.GridOriginY + y * SlamSimulator.GridResolution));
+
+static PointF[] Cells(params (int X, int Y)[] cells) =>
+    cells.Select(cell => WallCell(cell.X, cell.Y)).ToArray();
+
+var straightWall = Cells((0, 10), (2, 10), (4, 10), (7, 10), (10, 10), (13, 10));
+var straightLines = WallLineBuilder.Build(straightWall);
+Require(straightLines.Count == 1 && straightLines[0].Length == 2,
+    $"A straight wall must become one simplified line, got {straightLines.Count} line(s).");
+var straightLine = straightLines[0];
+Require(Math.Abs(Math.Min(straightLine[0].X, straightLine[1].X) - WallCell(0, 10).X) < 1e-4 &&
+    Math.Abs(Math.Max(straightLine[0].X, straightLine[1].X) - WallCell(13, 10).X) < 1e-4 &&
+    Math.Abs(straightLine[0].Y - WallCell(0, 10).Y) < 1e-4 &&
+    Math.Abs(straightLine[1].Y - WallCell(0, 10).Y) < 1e-4,
+    "A straight wall must keep its endpoints and stay collinear.");
+
+var cornerWall = Cells(
+    (0, 10), (2, 10), (4, 10), (6, 10), (8, 10), (10, 10),
+    (10, 12), (10, 14), (10, 16), (10, 18), (10, 20));
+var cornerLines = WallLineBuilder.Build(cornerWall);
+Require(cornerLines.Count == 1 && cornerLines[0].Length == 3,
+    $"An L-shaped wall must become one simplified polyline, got {cornerLines.Count} line(s).");
+var cornerLine = cornerLines[0];
+var wallCorner = WallCell(10, 10);
+Require(cornerLine.Any(point => Math.Abs(point.X - wallCorner.X) < 1e-4 && Math.Abs(point.Y - wallCorner.Y) < 1e-4),
+    "An L-shaped wall must keep its corner.");
+
+var parallelWalls = Cells(
+    (0, 10), (3, 10), (6, 10), (9, 10),
+    (0, 18), (3, 18), (6, 18), (9, 18));
+var parallelLines = WallLineBuilder.Build(parallelWalls);
+Require(parallelLines.Count == 2 && parallelLines.All(line => line.Length == 2),
+    "Separated parallel walls must stay separate lines.");
+Require(parallelLines.Count(line => line.All(point => Math.Abs(point.Y - WallCell(0, 10).Y) < 1e-4)) == 1 &&
+    parallelLines.Count(line => line.All(point => Math.Abs(point.Y - WallCell(0, 18).Y) < 1e-4)) == 1,
+    "Each parallel wall must stay on its own side.");
+
+var isolatedWall = WallLineBuilder.Build(Cells((5, 5)));
+Require(isolatedWall.Count == 1 && isolatedWall[0].Length == 1,
+    "An isolated wall point must be preserved.");
+var splitWall = WallLineBuilder.Build(Cells((0, 5), (20, 5)));
+Require(splitWall.Count == 2 && splitWall.All(line => line.Length == 1),
+    "A gap wider than the maximum must split the wall into separate points.");
+Require(WallLineBuilder.Build(Array.Empty<PointF>()).Count == 0,
+    "An empty wall must produce no lines.");
+
 Console.WriteLine("Initial alignment checks passed.");
 

@@ -785,6 +785,7 @@ internal sealed class MainForm : Form
     private void RefreshView(bool animate = false, bool keepLaserHistory = false)
     {
         _mapCanvas.WallPoints = _simulator.WallPoints;
+        _mapCanvas.WallRevision = _simulator.WallRevision;
         _mapCanvas.TemporaryPoints = _simulator.TemporaryPoints;
         _mapCanvas.LaserCells = _simulator.LaserCells;
         _mapCanvas.PlannedPath = _plannedPath;

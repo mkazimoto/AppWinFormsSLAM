@@ -185,6 +185,7 @@ internal sealed class SlamSimulator
     public Pose2D EstimatedPose { get; private set; }
     public IReadOnlyList<PointF> MapPoints => _mapPoints;
     public IReadOnlyList<PointF> WallPoints => _wallPoints;
+    public int WallRevision { get; private set; }
     public IReadOnlyList<PointF> TemporaryPoints => _temporaryPoints;
     public int RemovedObstacleCells { get; private set; }
     public IReadOnlyList<int> LaserCells => _laserCells;
@@ -353,6 +354,7 @@ internal sealed class SlamSimulator
         EstimatedPose = _truePose;
         _mapPoints.Clear();
         _wallPoints.Clear();
+        WallRevision++;
         _temporaryPoints.Clear();
         _occupiedCells.Clear();
         Array.Clear(_confidence);
@@ -386,6 +388,7 @@ internal sealed class SlamSimulator
     {
         _mapPoints.Clear();
         _wallPoints.Clear();
+        WallRevision++;
         _temporaryPoints.Clear();
         _occupiedCells.Clear();
         Array.Clear(_confidence);
@@ -941,6 +944,7 @@ internal sealed class SlamSimulator
             if (_confidence[index] >= FixedWallConfidence)
             {
                 _wallPoints.Add(point);
+                WallRevision++;
             }
             else
             {
@@ -1240,6 +1244,7 @@ internal sealed class SlamSimulator
         RemovedObstacleCells += removed;
         _mapPoints.Clear();
         _wallPoints.Clear();
+        WallRevision++;
         _temporaryPoints.Clear();
         foreach (var index in _occupiedCells)
         {
