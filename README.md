@@ -63,7 +63,7 @@ Ao retornar ao ponto de partida, o robô para e o mapa concluído é salvo autom
 
 Na visualização:
 
-- **Preto**: paredes fixas confirmadas, desenhadas como linhas contínuas suavizadas a partir dos pontos do mapa; pontos isolados continuam como pequenos pontos.
+- **Preto**: paredes fixas confirmadas, desenhadas como linhas contínuas suavizadas a partir dos pontos do mapa; paredes ruidosas são ajustadas em segmentos retos para compensar a oscilação das leituras do ESP32, e pontos isolados continuam como pequenos pontos.
 - **Laranja**: obstáculos temporários ainda não confirmados como paredes fixas; são removidos quando o local fica livre.
 - **Cinza-claro**: áreas percorridas pelos feixes das varreduras já registradas.
 - **Branco**: feixes da varredura LIDAR atual.
@@ -90,8 +90,9 @@ O aplicativo pode receber varreduras de um ESP32 via USB serial, mas não implem
 - [AutonomousNavigator.cs](AutonomousNavigator.cs): comandos do robô, exploração por fronteiras e retorno ao ponto de origem.
 - [CoveragePathPlanner.cs](CoveragePathPlanner.cs): planejamento do percurso de limpeza em faixas paralelas sobre a área livre do mapa salvo.
 - [MapCanvas.cs](MapCanvas.cs): desenho do mapa, dos feixes e do robô.
-- [WallLineBuilder.cs](WallLineBuilder.cs): conversão dos pontos de parede em polilinhas contínuas e suavizadas para exibição.
+- [WallLineBuilder.cs](WallLineBuilder.cs): conversão dos pontos de parede em polilinhas contínuas e suavizadas para exibição, ajustando nuvens ruidosas em segmentos retos.
 - [SlamSimulator.cs](SlamSimulator.cs): ambiente, movimento, leituras sintéticas e estimativa de pose.
+- [WallMap.cs](WallMap.cs): detecção centralizada de paredes, obstáculos temporários e espaço livre, compartilhada pela simulação e pelas varreduras recebidas do ESP32.
 - [InitialWallAlignment.cs](InitialWallAlignment.cs): detecção do canto de 90° e orientação inicial do mapa.
 - [ScanLocalizer.cs](ScanLocalizer.cs): localização do robô no mapa estático.
 - [MapStorage.cs](MapStorage.cs): persistência e validação dos mapas concluídos.

@@ -1150,6 +1150,16 @@ Require(parallelLines.Count(line => line.All(point => Math.Abs(point.Y - WallCel
     parallelLines.Count(line => line.All(point => Math.Abs(point.Y - WallCell(0, 18).Y) < 1e-4)) == 1,
     "Each parallel wall must stay on its own side.");
 
+var noisyWall = Enumerable.Range(0, 60)
+    .Select(i => WallCell(10 + i, 20 + i % 3 - 1))
+    .ToArray();
+var noisyLines = WallLineBuilder.Build(noisyWall);
+Require(noisyLines.Count == 1 && noisyLines[0].Length == 2 &&
+    Math.Abs(noisyLines[0][0].X - noisyLines[0][1].X) > 1.4f &&
+    Math.Abs(noisyLines[0][0].Y - WallCell(0, 20).Y) < 0.03f &&
+    Math.Abs(noisyLines[0][1].Y - WallCell(0, 20).Y) < 0.03f,
+    $"A noisy straight wall must become one regular line, got {noisyLines.Count} line(s).");
+
 var isolatedWall = WallLineBuilder.Build(Cells((5, 5)));
 Require(isolatedWall.Count == 1 && isolatedWall[0].Length == 1,
     "An isolated wall point must be preserved.");

@@ -22,6 +22,7 @@
     <Compile Include="..\..\SerialSettingsStorage.cs" Link="SerialSettingsStorage.cs" />
     <Compile Include="..\..\SlamJsonContext.cs" Link="SlamJsonContext.cs" />
     <Compile Include="..\..\SlamSimulator.cs" Link="SlamSimulator.cs" />
+    <Compile Include="..\..\WallMap.cs" Link="WallMap.cs" />
     <Compile Include="..\..\WallLineBuilder.cs" Link="WallLineBuilder.cs" />
   </ItemGroup>
 

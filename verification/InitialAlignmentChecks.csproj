@@ -12,6 +12,7 @@
     <Compile Include="..\BeamSettingsStorage.cs" Link="BeamSettingsStorage.cs" />
     <Compile Include="..\ScanLocalizer.cs" Link="ScanLocalizer.cs" />
     <Compile Include="..\SlamSimulator.cs" Link="SlamSimulator.cs" />
+    <Compile Include="..\WallMap.cs" Link="WallMap.cs" />
     <Compile Include="..\WallLineBuilder.cs" Link="WallLineBuilder.cs" />
     <Compile Include="..\MapStorage.cs" Link="MapStorage.cs" />
     <Compile Include="..\SlamJsonContext.cs" Link="SlamJsonContext.cs" />

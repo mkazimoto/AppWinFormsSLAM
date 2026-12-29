@@ -57,8 +57,7 @@ Measure("SlamSimulator.Step", 60, () =>
     simulator.Step();
 });
 
-var distancesField = typeof(SlamSimulator).GetField("_mapDistances", BindingFlags.Instance | BindingFlags.NonPublic)!;
-var distances = (double[])distancesField.GetValue(simulator)!;
+var distances = simulator.MapDistances;
 var currentScan = simulator.CurrentScan;
 var estimatedPose = simulator.EstimatedPose;
 
