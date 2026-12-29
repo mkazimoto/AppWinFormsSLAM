@@ -2,7 +2,7 @@ namespace LidarSlamDemo;
 
 internal static class LidarBeamSettings
 {
-    public const int Default = 180;
+    public const int Default = 360;
     public const int MaxBeamCount = 360;
     public static IReadOnlyList<int> SupportedCounts { get; } = [180, 360];
 

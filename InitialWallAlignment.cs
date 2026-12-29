@@ -4,7 +4,7 @@ namespace LidarSlamDemo;
 
 internal static class InitialWallAlignment
 {
-    private const int AngleSteps = 180;
+    private const int AngleSteps = 360;
     private const int MaximumSamples = 1200;
     private const int MinimumPoints = 7;
     private const double DistanceBin = 0.08;
