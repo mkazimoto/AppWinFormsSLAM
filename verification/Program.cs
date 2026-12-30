@@ -869,6 +869,26 @@ foreach (var map in Enum.GetValues<SimulatedMap>())
     Require(uncoveredCells == 0,
         $"The coverage path for {map} must cover all reachable free space, {uncoveredCells} cells uncovered {firstUncovered}.");
 
+    if (map == SimulatedMap.TwoRooms)
+    {
+        var sideRuns = RoomRuns(coveragePlan.Path, point => point.X > 0.01f ? "R" : point.X < -0.01f ? "L" : null);
+        Require(sideRuns.Count == 3 && sideRuns[0] == sideRuns[2],
+            $"The coverage path for {map} must finish one room before cleaning the other, got sides {string.Join(" ", sideRuns)}.");
+    }
+
+    if (map == SimulatedMap.CorridorRooms)
+    {
+        var roomRuns = RoomRuns(coveragePlan.Path, CorridorRoom);
+        foreach (var room in new[] { "TL", "TM", "BL", "BM", "BR" })
+        {
+            Require(roomRuns.Count(name => name == room) == 1,
+                $"The coverage path for {map} must clean room {room} in a single visit, got {string.Join(" ", roomRuns)}.");
+        }
+
+        Require(roomRuns.Count(name => name == "TR") == 2 && roomRuns[0] == "TR" && roomRuns[^1] == "TR",
+            $"The coverage path for {map} must start and finish in the origin room, got {string.Join(" ", roomRuns)}.");
+    }
+
     var cleanupMapPoints = cleanupSimulator.MapPoints.ToArray();
     var cleanupWallPoints = cleanupSimulator.WallPoints.ToArray();
     var cleanupTemporaryPoints = cleanupSimulator.TemporaryPoints.ToArray();
@@ -1196,6 +1216,46 @@ static PointF WallCell(int x, int y) =>
     new(
         (float)(SlamSimulator.GridOriginX + x * SlamSimulator.GridResolution),
         (float)(SlamSimulator.GridOriginY + y * SlamSimulator.GridResolution));
+
+static List<string> RoomRuns(IReadOnlyList<PointF> path, Func<PointF, string?> roomLabel)
+{
+    var runs = new List<string>();
+    foreach (var point in path)
+    {
+        var room = roomLabel(point);
+        if (room is not null && (runs.Count == 0 || runs[^1] != room))
+        {
+            runs.Add(room);
+        }
+    }
+
+    return runs;
+}
+
+static string? CorridorRoom(PointF point)
+{
+    if (point.Y > 1.02f)
+    {
+        if (point.X < -1.8f)
+        {
+            return "TL";
+        }
+
+        return point.X > 1.8f ? "TR" : "TM";
+    }
+
+    if (point.Y < -1.02f)
+    {
+        if (point.X < -1.4f)
+        {
+            return "BL";
+        }
+
+        return point.X > 2.0f ? "BR" : "BM";
+    }
+
+    return "corridor";
+}
 
 static PointF[] Cells(params (int X, int Y)[] cells) =>
     cells.Select(cell => WallCell(cell.X, cell.Y)).ToArray();

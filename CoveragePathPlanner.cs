@@ -7,7 +7,7 @@ internal sealed record CoveragePlan(IReadOnlyList<PointF> Path)
     public static CoveragePlan Empty { get; } = new(Array.Empty<PointF>());
 }
 
-// Plans a lawnmower-style coverage route over the mapped free space and returns to the origin.
+// Plans a lawnmower-style coverage route over the mapped free space, finishes one room before the next, and returns to the origin.
 internal static class CoveragePathPlanner
 {
     public const double SweepSpacing = 0.5;
@@ -16,6 +16,11 @@ internal static class CoveragePathPlanner
     private const int FineCellsPerPlanningCell = 4;
     private const double CoverageRadius = SweepSpacing / 2 + PlanningResolution;
     private const int MaxCoverageDetours = 500;
+    private const double DoorMinGap = 0.3;
+    private const double DoorMaxGap = 1.8;
+    private const double DoorCollinearDot = 0.85;
+    private const double DoorExtension = 0.2;
+    private const double DoorBarrierRadius = PlanningResolution * 0.75;
     private static readonly int RowStep = (int)Math.Round(SweepSpacing / PlanningResolution);
     private static readonly int Width =
         (int)Math.Ceiling(SlamSimulator.GridWidth * SlamSimulator.GridResolution / PlanningResolution);
@@ -39,6 +44,7 @@ internal static class CoveragePathPlanner
         private readonly bool[] _passable = new bool[Width * Height];
         private readonly bool[] _reachable = new bool[Width * Height];
         private readonly bool[] _covered = new bool[Width * Height];
+        private readonly int[] _room = new int[Width * Height];
         private readonly bool[] _closed = new bool[Width * Height];
         private readonly int[] _parent = new int[Width * Height];
         private readonly int[] _cost = new int[Width * Height];
@@ -108,103 +114,128 @@ internal static class CoveragePathPlanner
             }
 
             MarkReachable(originCell);
+            var roomCount = BuildRooms(wallPoints);
             var segments = BuildSegments();
-            if (segments.Count == 0)
+            if (roomCount == 0 || segments.Count == 0)
             {
                 return [];
             }
 
+            Array.Clear(_covered);
             var path = new List<PointF> { originPoint };
             var used = new bool[segments.Count];
+            var visitedRooms = new bool[roomCount];
             var currentPoint = originPoint;
             var currentCell = originCell;
-            for (var visited = 0; visited < segments.Count; visited++)
+            var coveredEdge = 0;
+            var detours = 0;
+            var remainingRooms = roomCount;
+            var currentRoom = _room[originCell];
+
+            while (remainingRooms > 0)
             {
-                var best = -1;
-                var entryIsStart = true;
-                var bestDistance = double.MaxValue;
-                for (var index = 0; index < segments.Count; index++)
+                visitedRooms[currentRoom] = true;
+                remainingRooms--;
+
+                while (true)
                 {
-                    if (used[index])
+                    var best = -1;
+                    var entryIsStart = true;
+                    var bestDistance = double.MaxValue;
+                    for (var index = 0; index < segments.Count; index++)
+                    {
+                        if (used[index] || segments[index].Room != currentRoom)
+                        {
+                            continue;
+                        }
+
+                        var segment = segments[index];
+                        var startDistance = DistanceSquared(currentPoint, segment.Start);
+                        if (startDistance < bestDistance)
+                        {
+                            bestDistance = startDistance;
+                            best = index;
+                            entryIsStart = true;
+                        }
+
+                        var endDistance = DistanceSquared(currentPoint, segment.End);
+                        if (endDistance < bestDistance)
+                        {
+                            bestDistance = endDistance;
+                            best = index;
+                            entryIsStart = false;
+                        }
+                    }
+
+                    if (best < 0)
+                    {
+                        break;
+                    }
+
+                    used[best] = true;
+                    var chosen = segments[best];
+                    var entry = entryIsStart ? chosen.Start : chosen.End;
+                    var exit = entryIsStart ? chosen.End : chosen.Start;
+                    var entryCell = CellOf(entry);
+                    var roomRestriction = _room[currentCell] == currentRoom ? currentRoom : -1;
+                    var cells = FindPath(currentCell, entryCell, roomRestriction);
+                    if (cells.Count == 0)
                     {
                         continue;
                     }
 
-                    var segment = segments[index];
-                    var startDistance = DistanceSquared(currentPoint, segment.Start);
-                    if (startDistance < bestDistance)
+                    AppendCells(path, cells, roomRestriction);
+                    AddPoint(path, exit);
+                    currentPoint = exit;
+                    currentCell = CellOf(exit);
+                }
+
+                MarkCoverageFrom(path, coveredEdge);
+                coveredEdge = path.Count - 1;
+
+                while (detours < MaxCoverageDetours)
+                {
+                    var targetCell = FindNearestUncoveredCell(currentPoint, currentRoom);
+                    if (targetCell < 0)
                     {
-                        bestDistance = startDistance;
-                        best = index;
-                        entryIsStart = true;
+                        break;
                     }
 
-                    var endDistance = DistanceSquared(currentPoint, segment.End);
-                    if (endDistance < bestDistance)
+                    var roomRestriction = _room[currentCell] == currentRoom ? currentRoom : -1;
+                    var detourCells = FindPath(currentCell, targetCell, roomRestriction);
+                    if (detourCells.Count == 0)
                     {
-                        bestDistance = endDistance;
-                        best = index;
-                        entryIsStart = false;
+                        _covered[targetCell] = true;
+                        continue;
                     }
+
+                    var before = path.Count;
+                    AppendCells(path, detourCells, roomRestriction);
+                    if (path.Count == before)
+                    {
+                        _covered[targetCell] = true;
+                        continue;
+                    }
+
+                    detours++;
+                    MarkCoverageFrom(path, coveredEdge);
+                    coveredEdge = path.Count - 1;
+                    currentPoint = path[^1];
+                    currentCell = CellOf(currentPoint);
                 }
 
-                if (best < 0)
+                if (remainingRooms == 0)
                 {
                     break;
                 }
 
-                used[best] = true;
-                var chosen = segments[best];
-                var entry = entryIsStart ? chosen.Start : chosen.End;
-                var exit = entryIsStart ? chosen.End : chosen.Start;
-                var entryCell = CellOf(entry);
-                var cells = FindPath(currentCell, entryCell);
-                if (cells.Count == 0)
-                {
-                    continue;
-                }
-
-                AppendCells(path, cells);
-                AddPoint(path, exit);
-                currentPoint = exit;
-                currentCell = CellOf(exit);
-            }
-
-            Array.Clear(_covered);
-            for (var index = 0; index + 1 < path.Count; index++)
-            {
-                MarkSegmentCoverage(path[index], path[index + 1]);
-            }
-
-            for (var detour = 0; detour < MaxCoverageDetours; detour++)
-            {
-                var targetCell = FindNearestUncoveredCell(currentPoint);
-                if (targetCell < 0)
+                var nextCell = FindNearestUnvisitedRoomCell(currentCell, visitedRooms);
+                if (nextCell < 0)
                 {
                     break;
                 }
 
-                var detourCells = FindPath(currentCell, targetCell);
-                if (detourCells.Count == 0)
-                {
-                    break;
-                }
-
-                var before = path.Count;
-                AppendCells(path, detourCells);
-                if (path.Count == before)
-                {
-                    _covered[targetCell] = true;
-                    continue;
-                }
-
-                for (var index = Math.Max(0, before - 1); index + 1 < path.Count; index++)
-                {
-                    MarkSegmentCoverage(path[index], path[index + 1]);
-                }
-
-                currentPoint = path[^1];
-                currentCell = CellOf(currentPoint);
+                currentRoom = _room[nextCell];
             }
 
             var returnCells = FindPath(currentCell, originCell);
@@ -278,20 +309,27 @@ internal static class CoveragePathPlanner
                 foreach (var row in SweepPositions(minY, maxY))
                 {
                     var runStart = -1;
+                    var runRoom = -1;
                     for (var x = minX; x <= maxX + 1; x++)
                     {
                         var free = x <= maxX && _reachable[row * Width + x];
+                        var cellRoom = free ? _room[row * Width + x] : -1;
+                        if (free && runStart >= 0 && cellRoom == runRoom)
+                        {
+                            continue;
+                        }
+
+                        if (runStart >= 0)
+                        {
+                            segments.Add(new Segment(CellCenter(runStart, row), CellCenter(x - 1, row), runRoom));
+                            runStart = -1;
+                            runRoom = -1;
+                        }
+
                         if (free)
                         {
-                            if (runStart < 0)
-                            {
-                                runStart = x;
-                            }
-                        }
-                        else if (runStart >= 0)
-                        {
-                            segments.Add(new Segment(CellCenter(runStart, row), CellCenter(x - 1, row)));
-                            runStart = -1;
+                            runStart = x;
+                            runRoom = cellRoom;
                         }
                     }
                 }
@@ -301,20 +339,27 @@ internal static class CoveragePathPlanner
                 foreach (var column in SweepPositions(minX, maxX))
                 {
                     var runStart = -1;
+                    var runRoom = -1;
                     for (var y = minY; y <= maxY + 1; y++)
                     {
                         var free = y <= maxY && _reachable[y * Width + column];
+                        var cellRoom = free ? _room[y * Width + column] : -1;
+                        if (free && runStart >= 0 && cellRoom == runRoom)
+                        {
+                            continue;
+                        }
+
+                        if (runStart >= 0)
+                        {
+                            segments.Add(new Segment(CellCenter(column, runStart), CellCenter(column, y - 1), runRoom));
+                            runStart = -1;
+                            runRoom = -1;
+                        }
+
                         if (free)
                         {
-                            if (runStart < 0)
-                            {
-                                runStart = y;
-                            }
-                        }
-                        else if (runStart >= 0)
-                        {
-                            segments.Add(new Segment(CellCenter(column, runStart), CellCenter(column, y - 1)));
-                            runStart = -1;
+                            runStart = y;
+                            runRoom = cellRoom;
                         }
                     }
                 }
@@ -337,6 +382,209 @@ internal static class CoveragePathPlanner
             {
                 yield return min + (int)Math.Round(index * (double)span / intervals);
             }
+        }
+
+        private int BuildRooms(IReadOnlyList<PointF> wallPoints)
+        {
+            Array.Fill(_room, -1);
+            var barrier = new bool[Width * Height];
+            AddDoorBarriers(WallLineBuilder.Build(wallPoints), barrier);
+
+            var roomCount = 0;
+            var queue = new Queue<int>();
+            for (var cell = 0; cell < _reachable.Length; cell++)
+            {
+                if (!_reachable[cell] || barrier[cell] || _room[cell] >= 0)
+                {
+                    continue;
+                }
+
+                var room = roomCount++;
+                _room[cell] = room;
+                queue.Enqueue(cell);
+                while (queue.Count > 0)
+                {
+                    var current = queue.Dequeue();
+                    var x = current % Width;
+                    var y = current / Width;
+                    if (x > 0)
+                    {
+                        VisitRoom(current - 1, room, barrier, queue);
+                    }
+
+                    if (x < Width - 1)
+                    {
+                        VisitRoom(current + 1, room, barrier, queue);
+                    }
+
+                    if (y > 0)
+                    {
+                        VisitRoom(current - Width, room, barrier, queue);
+                    }
+
+                    if (y < Height - 1)
+                    {
+                        VisitRoom(current + Width, room, barrier, queue);
+                    }
+                }
+            }
+
+            if (roomCount > 0)
+            {
+                queue.Clear();
+                for (var cell = 0; cell < _reachable.Length; cell++)
+                {
+                    if (_reachable[cell] && _room[cell] >= 0)
+                    {
+                        queue.Enqueue(cell);
+                    }
+                }
+
+                // Doorway barrier cells join the nearest neighbouring room so every reachable cell has a room.
+                while (queue.Count > 0)
+                {
+                    var current = queue.Dequeue();
+                    var x = current % Width;
+                    var y = current / Width;
+                    if (x > 0)
+                    {
+                        VisitRoom(current - 1, _room[current], null, queue);
+                    }
+
+                    if (x < Width - 1)
+                    {
+                        VisitRoom(current + 1, _room[current], null, queue);
+                    }
+
+                    if (y > 0)
+                    {
+                        VisitRoom(current - Width, _room[current], null, queue);
+                    }
+
+                    if (y < Height - 1)
+                    {
+                        VisitRoom(current + Width, _room[current], null, queue);
+                    }
+                }
+            }
+
+            return roomCount;
+        }
+
+        private void VisitRoom(int cell, int room, bool[]? barrier, Queue<int> queue)
+        {
+            if (!_reachable[cell] || _room[cell] >= 0 || (barrier is not null && barrier[cell]))
+            {
+                return;
+            }
+
+            _room[cell] = room;
+            queue.Enqueue(cell);
+        }
+
+        private void AddDoorBarriers(IReadOnlyList<PointF[]> lines, bool[] barrier)
+        {
+            var endpoints = new List<WallEndpoint>();
+            for (var index = 0; index < lines.Count; index++)
+            {
+                var line = lines[index];
+                if (line.Length < 2)
+                {
+                    continue;
+                }
+
+                var first = line[0];
+                if (TryNormalize(first.X - line[1].X, first.Y - line[1].Y, out var firstX, out var firstY))
+                {
+                    endpoints.Add(new WallEndpoint(first, firstX, firstY, index));
+                }
+
+                var last = line[^1];
+                if (TryNormalize(last.X - line[^2].X, last.Y - line[^2].Y, out var lastX, out var lastY))
+                {
+                    endpoints.Add(new WallEndpoint(last, lastX, lastY, index));
+                }
+            }
+
+            var minGapSquared = DoorMinGap * DoorMinGap;
+            var maxGapSquared = DoorMaxGap * DoorMaxGap;
+            for (var firstIndex = 0; firstIndex < endpoints.Count; firstIndex++)
+            {
+                for (var secondIndex = firstIndex + 1; secondIndex < endpoints.Count; secondIndex++)
+                {
+                    var first = endpoints[firstIndex];
+                    var second = endpoints[secondIndex];
+                    if (first.Line == second.Line)
+                    {
+                        continue;
+                    }
+
+                    var gapX = second.Point.X - first.Point.X;
+                    var gapY = second.Point.Y - first.Point.Y;
+                    var gapSquared = gapX * gapX + gapY * gapY;
+                    if (gapSquared < minGapSquared || gapSquared > maxGapSquared)
+                    {
+                        continue;
+                    }
+
+                    var gap = Math.Sqrt(gapSquared);
+                    var directionX = gapX / gap;
+                    var directionY = gapY / gap;
+                    var fromFirst = directionX * first.OutX + directionY * first.OutY;
+                    var fromSecond = -directionX * second.OutX - directionY * second.OutY;
+                    if (fromFirst < DoorCollinearDot || fromSecond < DoorCollinearDot)
+                    {
+                        continue;
+                    }
+
+                    MarkBarrier(
+                        new PointF(
+                            (float)(first.Point.X - directionX * DoorExtension),
+                            (float)(first.Point.Y - directionY * DoorExtension)),
+                        new PointF(
+                            (float)(second.Point.X + directionX * DoorExtension),
+                            (float)(second.Point.Y + directionY * DoorExtension)),
+                        barrier);
+                }
+            }
+        }
+
+        private void MarkBarrier(PointF start, PointF end, bool[] barrier)
+        {
+            var radiusSquared = DoorBarrierRadius * DoorBarrierRadius;
+            var minX = Math.Max(0, (int)Math.Floor(
+                (Math.Min(start.X, end.X) - DoorBarrierRadius - SlamSimulator.GridOriginX) / PlanningResolution));
+            var maxX = Math.Min(Width - 1, (int)Math.Floor(
+                (Math.Max(start.X, end.X) + DoorBarrierRadius - SlamSimulator.GridOriginX) / PlanningResolution));
+            var minY = Math.Max(0, (int)Math.Floor(
+                (Math.Min(start.Y, end.Y) - DoorBarrierRadius - SlamSimulator.GridOriginY) / PlanningResolution));
+            var maxY = Math.Min(Height - 1, (int)Math.Floor(
+                (Math.Max(start.Y, end.Y) + DoorBarrierRadius - SlamSimulator.GridOriginY) / PlanningResolution));
+            for (var cy = minY; cy <= maxY; cy++)
+            {
+                for (var cx = minX; cx <= maxX; cx++)
+                {
+                    if (DistanceToSegmentSquared(CellCenter(cx, cy), start, end) <= radiusSquared)
+                    {
+                        barrier[cy * Width + cx] = true;
+                    }
+                }
+            }
+        }
+
+        private static bool TryNormalize(double x, double y, out double normalizedX, out double normalizedY)
+        {
+            var length = Math.Sqrt(x * x + y * y);
+            if (length <= 1e-9)
+            {
+                normalizedX = 0;
+                normalizedY = 0;
+                return false;
+            }
+
+            normalizedX = x / length;
+            normalizedY = y / length;
+            return true;
         }
 
         private void MarkReachable(int originCell)
@@ -418,10 +666,10 @@ internal static class CoveragePathPlanner
             return bestCell;
         }
 
-        private List<int> FindPath(int start, int goal)
+        private List<int> FindPath(int start, int goal, int room = -1)
         {
             _pathCells.Clear();
-            if (start < 0 || goal < 0 || !_passable[start] || !_passable[goal])
+            if (start < 0 || goal < 0 || !CanUse(start, room) || !CanUse(goal, room))
             {
                 return _pathCells;
             }
@@ -465,13 +713,13 @@ internal static class CoveragePathPlanner
                     }
 
                     var next = nextY * Width + nextX;
-                    if (!_passable[next] || _closed[next])
+                    if (!CanUse(next, room) || _closed[next])
                     {
                         continue;
                     }
 
                     if (direction >= 4 &&
-                        (!_passable[y * Width + nextX] || !_passable[nextY * Width + x]))
+                        (!CanUse(y * Width + nextX, room) || !CanUse(nextY * Width + x, room)))
                     {
                         continue;
                     }
@@ -507,7 +755,77 @@ internal static class CoveragePathPlanner
             return _pathCells;
         }
 
-        private void AppendCells(List<PointF> path, List<int> cells)
+        private int FindNearestUnvisitedRoomCell(int startCell, bool[] visitedRooms)
+        {
+            if (!_passable[startCell])
+            {
+                return -1;
+            }
+
+            Array.Fill(_cost, int.MaxValue);
+            Array.Clear(_closed);
+            var open = new PriorityQueue<int, int>();
+            _cost[startCell] = 0;
+            open.Enqueue(startCell, 0);
+            while (open.TryDequeue(out var cell, out _))
+            {
+                if (_closed[cell])
+                {
+                    continue;
+                }
+
+                _closed[cell] = true;
+                if (cell != startCell)
+                {
+                    var room = _room[cell];
+                    if (room >= 0 && !visitedRooms[room])
+                    {
+                        return cell;
+                    }
+                }
+
+                var x = cell % Width;
+                var y = cell / Width;
+                for (var direction = 0; direction < 8; direction++)
+                {
+                    var nextX = x + NeighborX[direction];
+                    var nextY = y + NeighborY[direction];
+                    if (nextX < 0 || nextX >= Width || nextY < 0 || nextY >= Height)
+                    {
+                        continue;
+                    }
+
+                    var next = nextY * Width + nextX;
+                    if (!_passable[next] || _closed[next])
+                    {
+                        continue;
+                    }
+
+                    if (direction >= 4 &&
+                        (!_passable[y * Width + nextX] || !_passable[nextY * Width + x]))
+                    {
+                        continue;
+                    }
+
+                    var stepCost = direction >= 4 ? 14 : 10;
+                    var cost = _cost[cell] + stepCost;
+                    if (cost >= _cost[next])
+                    {
+                        continue;
+                    }
+
+                    _cost[next] = cost;
+                    open.Enqueue(next, cost);
+                }
+            }
+
+            return -1;
+        }
+
+        private bool CanUse(int cell, int room) =>
+            _passable[cell] && (room < 0 || _room[cell] == room);
+
+        private void AppendCells(List<PointF> path, List<int> cells, int room = -1)
         {
             _waypoints.Clear();
             foreach (var cell in cells)
@@ -521,7 +839,7 @@ internal static class CoveragePathPlanner
                 var farthest = index;
                 for (var candidate = _waypoints.Count - 1; candidate >= index; candidate--)
                 {
-                    if (HasLineOfSight(path[^1], _waypoints[candidate]))
+                    if (HasLineOfSight(path[^1], _waypoints[candidate], room))
                     {
                         farthest = candidate;
                         break;
@@ -533,7 +851,7 @@ internal static class CoveragePathPlanner
             }
         }
 
-        private bool HasLineOfSight(PointF from, PointF to)
+        private bool HasLineOfSight(PointF from, PointF to, int room = -1)
         {
             var dx = to.X - from.X;
             var dy = to.Y - from.Y;
@@ -546,7 +864,7 @@ internal static class CoveragePathPlanner
                 var y = from.Y + dy * progress;
                 var cx = (int)Math.Floor((x - SlamSimulator.GridOriginX) / PlanningResolution);
                 var cy = (int)Math.Floor((y - SlamSimulator.GridOriginY) / PlanningResolution);
-                if (cx < 0 || cx >= Width || cy < 0 || cy >= Height || !_passable[cy * Width + cx])
+                if (cx < 0 || cx >= Width || cy < 0 || cy >= Height || !CanUse(cy * Width + cx, room))
                 {
                     return false;
                 }
@@ -585,13 +903,13 @@ internal static class CoveragePathPlanner
             }
         }
 
-        private int FindNearestUncoveredCell(PointF point)
+        private int FindNearestUncoveredCell(PointF point, int room = -1)
         {
             var bestCell = -1;
             var bestDistance = double.MaxValue;
             for (var cell = 0; cell < _reachable.Length; cell++)
             {
-                if (!_reachable[cell] || _covered[cell])
+                if (!_reachable[cell] || _covered[cell] || (room >= 0 && _room[cell] != room))
                 {
                     continue;
                 }
@@ -606,6 +924,14 @@ internal static class CoveragePathPlanner
             }
 
             return bestCell;
+        }
+
+        private void MarkCoverageFrom(List<PointF> path, int edgeIndex)
+        {
+            for (var index = edgeIndex; index + 1 < path.Count; index++)
+            {
+                MarkSegmentCoverage(path[index], path[index + 1]);
+            }
         }
 
         private static double DistanceToSegmentSquared(PointF point, PointF start, PointF end)
@@ -663,5 +989,7 @@ internal static class CoveragePathPlanner
         }
     }
 
-    private readonly record struct Segment(PointF Start, PointF End);
+    private readonly record struct Segment(PointF Start, PointF End, int Room);
+
+    private readonly record struct WallEndpoint(PointF Point, double OutX, double OutY, int Line);
 }
