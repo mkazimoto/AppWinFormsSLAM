@@ -624,6 +624,21 @@ foreach (var map in Enum.GetValues<SimulatedMap>())
         mappingSteps++;
         Require(!mappingSimulator.IsLocalizationLost,
             $"The robot must stay localized while mapping {map} at step {mappingSteps}.");
+        var mappedPose = mappingSimulator.EstimatedPose;
+        if (map == SimulatedMap.CorridorRooms)
+        {
+            Require(Math.Sqrt(Math.Pow(mappedPose.X - 1.0, 2) + Math.Pow(mappedPose.Y - 0.45, 2)) >= 0.5,
+                $"The mapping route must steer around the corridor obstacle, got ({mappedPose.X:F2}, {mappedPose.Y:F2}).");
+            Require(Math.Sqrt(Math.Pow(mappedPose.X + 2.0, 2) + Math.Pow(mappedPose.Y - 0.45, 2)) >= 0.48,
+                $"The mapping route must steer around the second corridor obstacle, got ({mappedPose.X:F2}, {mappedPose.Y:F2}).");
+            Require(Math.Sqrt(Math.Pow(mappedPose.X - 2.2, 2) + Math.Pow(mappedPose.Y + 0.45, 2)) >= 0.48,
+                $"The mapping route must steer around the third corridor obstacle, got ({mappedPose.X:F2}, {mappedPose.Y:F2}).");
+        }
+        else if (map == SimulatedMap.Maze)
+        {
+            Require(Math.Sqrt(Math.Pow(mappedPose.X + 3.0, 2) + Math.Pow(mappedPose.Y + 2.7, 2)) >= 0.55,
+                $"The mapping route must steer around the maze obstacle, got ({mappedPose.X:F2}, {mappedPose.Y:F2}).");
+        }
     }
 
     Require(mappingSimulator.IsComplete &&

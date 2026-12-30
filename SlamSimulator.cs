@@ -16,6 +16,10 @@ internal sealed class SlamSimulator
     private const double TurnAngle = 0.09;
     private const double CleanupStepDistance = 0.1;
     private const double CleanupTurnAngle = Math.PI / 12;
+    private const double RoutePlanningResolution = 0.05;
+    private const double RoutePlanningClearance = 0.34;
+    private const double RouteClearance = 0.30;
+    private const double RoutePlanningMargin = 0.15;
 
     private static readonly PointF[] TwoRoomRoute =
     [
@@ -181,9 +185,9 @@ internal sealed class SlamSimulator
 
         _segments.Clear();
         _circles.Clear();
-        _route = route;
         CurrentMap = map;
         CreateScene(map);
+        _route = BuildAvoidingRoute(route);
         Reset();
     }
 
@@ -696,6 +700,387 @@ internal sealed class SlamSimulator
 
     internal void RebuildDistanceField() => _map.RebuildDistanceField();
 
+    private PointF[] BuildAvoidingRoute(PointF[] route)
+    {
+        var planner = new ObstacleRoutePlanner(_segments, _circles);
+        var expanded = new List<PointF>(route.Length * 2) { route[0] };
+        for (var index = 0; index < route.Length; index++)
+        {
+            var from = route[index];
+            var to = route[(index + 1) % route.Length];
+            var leg = planner.Plan(from, to);
+            // The final leg wraps back to route[0], which stays as index 0 of the cyclic route.
+            var endExclusive = index == route.Length - 1 ? leg.Count - 1 : leg.Count;
+            for (var pointIndex = 1; pointIndex < endExclusive; pointIndex++)
+            {
+                expanded.Add(leg[pointIndex]);
+            }
+        }
+
+        return expanded.ToArray();
+    }
+
+    private sealed class ObstacleRoutePlanner
+    {
+        private const double DiagonalStep = 1.4142135623730951;
+        private static readonly int[] NeighborX = [1, -1, 0, 0, 1, 1, -1, -1];
+        private static readonly int[] NeighborY = [0, 0, 1, -1, 1, -1, 1, -1];
+
+        private readonly Segment[] _segments;
+        private readonly CircleObstacle[] _circles;
+        private readonly double _originX;
+        private readonly double _originY;
+        private readonly int _width;
+        private readonly int _height;
+        private readonly bool[] _passable;
+
+        public ObstacleRoutePlanner(List<Segment> segments, List<CircleObstacle> circles)
+        {
+            _segments = segments.ToArray();
+            _circles = circles.ToArray();
+            var minX = double.PositiveInfinity;
+            var minY = double.PositiveInfinity;
+            var maxX = double.NegativeInfinity;
+            var maxY = double.NegativeInfinity;
+            foreach (var segment in _segments)
+            {
+                minX = Math.Min(minX, Math.Min(segment.X1, segment.X2));
+                minY = Math.Min(minY, Math.Min(segment.Y1, segment.Y2));
+                maxX = Math.Max(maxX, Math.Max(segment.X1, segment.X2));
+                maxY = Math.Max(maxY, Math.Max(segment.Y1, segment.Y2));
+            }
+
+            foreach (var circle in _circles)
+            {
+                minX = Math.Min(minX, circle.X - circle.Radius);
+                minY = Math.Min(minY, circle.Y - circle.Radius);
+                maxX = Math.Max(maxX, circle.X + circle.Radius);
+                maxY = Math.Max(maxY, circle.Y + circle.Radius);
+            }
+
+            _originX = minX - RoutePlanningMargin;
+            _originY = minY - RoutePlanningMargin;
+            _width = Math.Max(1, (int)Math.Ceiling((maxX + RoutePlanningMargin - _originX) / RoutePlanningResolution));
+            _height = Math.Max(1, (int)Math.Ceiling((maxY + RoutePlanningMargin - _originY) / RoutePlanningResolution));
+            _passable = new bool[_width * _height];
+            for (var y = 0; y < _height; y++)
+            {
+                for (var x = 0; x < _width; x++)
+                {
+                    _passable[y * _width + x] = DistanceToObstacle(
+                        _originX + (x + 0.5) * RoutePlanningResolution,
+                        _originY + (y + 0.5) * RoutePlanningResolution) > RoutePlanningClearance;
+                }
+            }
+        }
+
+        public List<PointF> Plan(PointF start, PointF end)
+        {
+            if (IsSegmentClear(start, end, RouteClearance))
+            {
+                return [start, end];
+            }
+
+            var startCell = FindNearestPassableCell(start);
+            var endCell = FindNearestPassableCell(end);
+            if (startCell < 0 || endCell < 0)
+            {
+                return [start, end];
+            }
+
+            var cells = FindCellPath(startCell, endCell);
+            if (cells.Count == 0)
+            {
+                return [start, end];
+            }
+
+            var points = new List<PointF>(cells.Count + 2) { start };
+            foreach (var cell in cells)
+            {
+                AddPoint(points, CellCenter(cell));
+            }
+
+            AddPoint(points, end);
+            return Smooth(points);
+        }
+
+        private List<PointF> Smooth(List<PointF> points)
+        {
+            if (points.Count <= 2)
+            {
+                return points;
+            }
+
+            var smoothed = new List<PointF> { points[0] };
+            var current = 0;
+            while (current < points.Count - 1)
+            {
+                var next = current + 1;
+                for (var candidate = points.Count - 1; candidate > next; candidate--)
+                {
+                    if (IsSegmentClear(points[current], points[candidate], RouteClearance))
+                    {
+                        next = candidate;
+                        break;
+                    }
+                }
+
+                smoothed.Add(points[next]);
+                current = next;
+            }
+
+            return smoothed;
+        }
+
+        private static void AddPoint(List<PointF> points, PointF point)
+        {
+            var last = points[^1];
+            var dx = point.X - last.X;
+            var dy = point.Y - last.Y;
+            if (dx * dx + dy * dy > 1e-8)
+            {
+                points.Add(point);
+            }
+        }
+
+        private List<int> FindCellPath(int start, int target)
+        {
+            var count = _passable.Length;
+            var cameFrom = new int[count];
+            Array.Fill(cameFrom, -1);
+            var cost = new double[count];
+            Array.Fill(cost, double.PositiveInfinity);
+            var closed = new bool[count];
+            var open = new PriorityQueue<int, double>();
+            cost[start] = 0;
+            open.Enqueue(start, Heuristic(start, target));
+            while (open.Count > 0)
+            {
+                var cell = open.Dequeue();
+                if (closed[cell])
+                {
+                    continue;
+                }
+
+                if (cell == target)
+                {
+                    break;
+                }
+
+                closed[cell] = true;
+                var x = cell % _width;
+                var y = cell / _width;
+                for (var neighbor = 0; neighbor < 8; neighbor++)
+                {
+                    var nextX = x + NeighborX[neighbor];
+                    var nextY = y + NeighborY[neighbor];
+                    if (nextX < 0 || nextX >= _width || nextY < 0 || nextY >= _height)
+                    {
+                        continue;
+                    }
+
+                    var next = nextY * _width + nextX;
+                    if (closed[next] || !_passable[next])
+                    {
+                        continue;
+                    }
+
+                    if (neighbor >= 4 && (!_passable[y * _width + nextX] || !_passable[nextY * _width + x]))
+                    {
+                        continue;
+                    }
+
+                    var candidate = cost[cell] + (neighbor >= 4 ? DiagonalStep : 1);
+                    if (candidate >= cost[next])
+                    {
+                        continue;
+                    }
+
+                    cost[next] = candidate;
+                    cameFrom[next] = cell;
+                    open.Enqueue(next, candidate + Heuristic(next, target));
+                }
+            }
+
+            var path = new List<int>();
+            for (var cell = target; cell >= 0; cell = cameFrom[cell])
+            {
+                path.Add(cell);
+                if (cell == start)
+                {
+                    break;
+                }
+            }
+
+            if (path[^1] != start)
+            {
+                return [];
+            }
+
+            path.Reverse();
+            return path;
+        }
+
+        private double Heuristic(int cell, int target)
+        {
+            var dx = Math.Abs(cell % _width - target % _width);
+            var dy = Math.Abs(cell / _width - target / _width);
+            var diagonal = Math.Min(dx, dy);
+            return Math.Max(dx, dy) - diagonal + diagonal * DiagonalStep;
+        }
+
+        private int FindNearestPassableCell(PointF point)
+        {
+            var centerX = (int)Math.Floor((point.X - _originX) / RoutePlanningResolution);
+            var centerY = (int)Math.Floor((point.Y - _originY) / RoutePlanningResolution);
+            centerX = Math.Clamp(centerX, 0, _width - 1);
+            centerY = Math.Clamp(centerY, 0, _height - 1);
+            var best = -1;
+            var bestDistanceSquared = double.MaxValue;
+            var maxRadius = Math.Max(_width, _height);
+            for (var radius = 0; radius <= maxRadius && best < 0; radius++)
+            {
+                var minX = Math.Max(0, centerX - radius);
+                var maxX = Math.Min(_width - 1, centerX + radius);
+                var minY = Math.Max(0, centerY - radius);
+                var maxY = Math.Min(_height - 1, centerY + radius);
+                for (var y = minY; y <= maxY; y++)
+                {
+                    for (var x = minX; x <= maxX; x++)
+                    {
+                        if (radius > 0 && Math.Abs(x - centerX) != radius && Math.Abs(y - centerY) != radius)
+                        {
+                            continue;
+                        }
+
+                        var cell = y * _width + x;
+                        if (!_passable[cell])
+                        {
+                            continue;
+                        }
+
+                        var dx = _originX + (x + 0.5) * RoutePlanningResolution - point.X;
+                        var dy = _originY + (y + 0.5) * RoutePlanningResolution - point.Y;
+                        var distanceSquared = dx * dx + dy * dy;
+                        if (distanceSquared < bestDistanceSquared)
+                        {
+                            bestDistanceSquared = distanceSquared;
+                            best = cell;
+                        }
+                    }
+                }
+            }
+
+            return best;
+        }
+
+        private PointF CellCenter(int cell) =>
+            new(
+                (float)(_originX + (cell % _width + 0.5) * RoutePlanningResolution),
+                (float)(_originY + (cell / _width + 0.5) * RoutePlanningResolution));
+
+        private double DistanceToObstacle(double x, double y)
+        {
+            var minimum = double.PositiveInfinity;
+            foreach (var segment in _segments)
+            {
+                var distance = Math.Sqrt(PointToSegmentDistanceSquared(
+                    x, y, segment.X1, segment.Y1, segment.X2, segment.Y2));
+                if (distance < minimum)
+                {
+                    minimum = distance;
+                }
+            }
+
+            foreach (var circle in _circles)
+            {
+                var dx = x - circle.X;
+                var dy = y - circle.Y;
+                var distance = Math.Sqrt(dx * dx + dy * dy) - circle.Radius;
+                if (distance < minimum)
+                {
+                    minimum = distance;
+                }
+            }
+
+            return minimum;
+        }
+
+        private bool IsSegmentClear(PointF start, PointF end, double clearance)
+        {
+            var clearanceSquared = clearance * clearance;
+            foreach (var segment in _segments)
+            {
+                if (SegmentToSegmentDistanceSquared(start.X, start.Y, end.X, end.Y, segment) < clearanceSquared)
+                {
+                    return false;
+                }
+            }
+
+            foreach (var circle in _circles)
+            {
+                var radius = circle.Radius + clearance;
+                if (PointToSegmentDistanceSquared(circle.X, circle.Y, start.X, start.Y, end.X, end.Y) <
+                    radius * radius)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static double SegmentToSegmentDistanceSquared(
+            double ax, double ay, double bx, double by, Segment segment)
+        {
+            if (SegmentsIntersect(ax, ay, bx, by, segment))
+            {
+                return 0;
+            }
+
+            return Math.Min(
+                Math.Min(
+                    PointToSegmentDistanceSquared(ax, ay, segment.X1, segment.Y1, segment.X2, segment.Y2),
+                    PointToSegmentDistanceSquared(bx, by, segment.X1, segment.Y1, segment.X2, segment.Y2)),
+                Math.Min(
+                    PointToSegmentDistanceSquared(segment.X1, segment.Y1, ax, ay, bx, by),
+                    PointToSegmentDistanceSquared(segment.X2, segment.Y2, ax, ay, bx, by)));
+        }
+
+        private static bool SegmentsIntersect(
+            double ax, double ay, double bx, double by, Segment segment)
+        {
+            var first = Cross(ax, ay, bx, by, segment.X1, segment.Y1);
+            var second = Cross(ax, ay, bx, by, segment.X2, segment.Y2);
+            var third = Cross(segment.X1, segment.Y1, segment.X2, segment.Y2, ax, ay);
+            var fourth = Cross(segment.X1, segment.Y1, segment.X2, segment.Y2, bx, by);
+            return ((first > 0 && second < 0) || (first < 0 && second > 0)) &&
+                   ((third > 0 && fourth < 0) || (third < 0 && fourth > 0));
+        }
+
+        private static double Cross(double ax, double ay, double bx, double by, double cx, double cy) =>
+            (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+
+        private static double PointToSegmentDistanceSquared(
+            double px, double py, double x1, double y1, double x2, double y2)
+        {
+            var dx = x2 - x1;
+            var dy = y2 - y1;
+            var lengthSquared = dx * dx + dy * dy;
+            if (lengthSquared <= 1e-12)
+            {
+                var offsetX = px - x1;
+                var offsetY = py - y1;
+                return offsetX * offsetX + offsetY * offsetY;
+            }
+
+            var progress = Math.Clamp(((px - x1) * dx + (py - y1) * dy) / lengthSquared, 0, 1);
+            var distanceX = px - (x1 + progress * dx);
+            var distanceY = py - (y1 + progress * dy);
+            return distanceX * distanceX + distanceY * distanceY;
+        }
+    }
+
     private void CreateScene(SimulatedMap map)
     {
         AddRectangle(-5, -4, 5, 4);
@@ -747,6 +1132,8 @@ internal sealed class SlamSimulator
                 _circles.Add(new CircleObstacle(2.6, -2.4, 0.4));
                 AddRectangle(4.2, -3.4, 4.8, -2.1);
                 _circles.Add(new CircleObstacle(1.0, 0.45, 0.3));
+                _circles.Add(new CircleObstacle(-2.0, 0.45, 0.28));
+                _circles.Add(new CircleObstacle(2.2, -0.45, 0.28));
                 break;
             case SimulatedMap.Maze:
                 AddSegment(-5, 1.2, 2.0, 1.2);
