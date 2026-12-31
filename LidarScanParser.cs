@@ -13,6 +13,7 @@ internal sealed class LidarScanParser
     private readonly bool[] _scanHasPoint = new bool[LidarBeamSettings.MaxBeamCount];
     private int _lineLength;
     private double? _previousAngle;
+    private int _scanDirection;
     private bool _discardingLine;
     private bool _waitingForScanBoundary;
     private int _scanBeamCount;
@@ -102,16 +103,22 @@ internal sealed class LidarScanParser
             _waitingForScanBoundary = _previousAngle is not null;
         }
 
-        if (_previousAngle is double previousAngle &&
-            ((previousAngle > 270 && angle < 90) || (previousAngle < 90 && angle > 270)))
+        if (_previousAngle is double previousAngle)
         {
-            if (!_waitingForScanBoundary)
+            if (IsScanBoundary(previousAngle, angle))
             {
-                EmitScan();
-            }
+                if (!_waitingForScanBoundary)
+                {
+                    EmitScan();
+                }
 
-            ClearScan();
-            _waitingForScanBoundary = false;
+                ClearScan();
+                _waitingForScanBoundary = false;
+            }
+            else if (angle != previousAngle)
+            {
+                _scanDirection = angle > previousAngle ? 1 : -1;
+            }
         }
 
         _previousAngle = angle;
@@ -122,6 +129,13 @@ internal sealed class LidarScanParser
 
         AddScanPoint(angle, distanceMillimeters / 1000);
     }
+
+    // Lost samples can skip the 0°/360° region, so a reversal against the revolution direction also closes the scan.
+    private bool IsScanBoundary(double previousAngle, double angle) =>
+        (_scanDirection > 0 && angle < previousAngle) ||
+        (_scanDirection < 0 && angle > previousAngle) ||
+        (previousAngle > 270 && angle < 90) ||
+        (previousAngle < 90 && angle > 270);
 
     private void AddScanPoint(double angle, double distanceMeters)
     {

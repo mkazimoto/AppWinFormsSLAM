@@ -791,8 +791,8 @@ internal sealed class MainForm : Form
         _mapCanvas.LaserCells = _simulator.LaserCells;
         _mapCanvas.PlannedPath = _plannedPath;
         _mapCanvas.PlannedPathTraversedPoints = _simulator.CleanupTraversedPoints;
-        // Beams from an unknown pose would be drawn rotated over the map.
-        _mapCanvas.CurrentScan = _simulator.IsLocalizationLost ? Array.Empty<PointF>() : _simulator.CurrentScan;
+        // Keep showing the received beams at the last reliable pose instead of blinking them off when a scan is rejected.
+        _mapCanvas.CurrentScan = _simulator.CurrentScan;
         _mapCanvas.ScanPose = _simulator.EstimatedPose;
         if (!animate)
         {

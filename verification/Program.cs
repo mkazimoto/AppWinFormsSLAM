@@ -1065,7 +1065,7 @@ static PointF[] ParseBeamScan(LidarScanParser parser)
     return completed?.ToArray() ?? throw new Exception("The parser did not complete a scan.");
 }
 
-foreach (var beamCount in new[] { 90, 180, 360 })
+foreach (var beamCount in new[] { 180, 360 })
 {
     Require(LidarBeamSettings.IsSupported(beamCount), $"{beamCount} beams must be supported.");
     var beamSimulator = new SlamSimulator();
@@ -1136,19 +1136,50 @@ catch (ArgumentOutOfRangeException)
 {
 }
 
-var changingParser = new LidarScanParser(180);
+var changingParser = new LidarScanParser(360);
 var changingScanCounts = new List<int>();
 changingParser.ScanCompleted += scan => changingScanCounts.Add(scan.Count);
-var firstHalf = string.Join('\n', Enumerable.Range(0, 101).Select(degrees => $"{degrees},1000")) + "\n";
+var firstHalf = string.Join('\n', Enumerable.Range(0, 182).Select(degrees => $"{degrees},1000")) + "\n";
 changingParser.Process(firstHalf.AsSpan());
-changingParser.BeamCount = 90;
+changingParser.BeamCount = 180;
 var secondHalf = string.Join('\n',
-    Enumerable.Range(101, 259).Select(degrees => $"{degrees},1000")
+    Enumerable.Range(182, 178).Select(degrees => $"{degrees},1000")
         .Concat(Enumerable.Range(0, 360).Select(degrees => $"{degrees},1000"))
         .Append("0,1000")) + "\n";
 changingParser.Process(secondHalf.AsSpan());
-Require(changingScanCounts.Count == 1 && changingScanCounts[0] == 90,
-    $"Changing beams mid-scan must discard the partial scan and emit only 90-beam scans, got {string.Join(", ", changingScanCounts)}.");
+Require(changingScanCounts.Count == 1 && changingScanCounts[0] == 180,
+    $"Changing beams mid-scan must discard the partial scan and emit only 180-beam scans, got {string.Join(", ", changingScanCounts)}.");
+
+// Lost samples can skip the 0°/360° region; each revolution must still close its own scan.
+static void CheckRevolutionBoundary(bool descending)
+{
+    var scans = new List<PointF[]>();
+    var parser = new LidarScanParser(360);
+    parser.ScanCompleted += scan => scans.Add(scan.ToArray());
+    var lines = new List<string>();
+    if (descending)
+    {
+        lines.AddRange(Enumerable.Range(0, 251).Select(i => $"{359 - i},1000"));
+        lines.AddRange(Enumerable.Range(0, 260).Select(i => $"{259 - i},2000"));
+        lines.Add("359,2000");
+    }
+    else
+    {
+        lines.AddRange(Enumerable.Range(0, 251).Select(degrees => $"{degrees},1000"));
+        lines.AddRange(Enumerable.Range(100, 260).Select(degrees => $"{degrees},2000"));
+        lines.Add("0,2000");
+    }
+
+    parser.Process((string.Join('\n', lines) + "\n").AsSpan());
+    Require(scans.Count == 2 && scans[0].Length == 251 && scans[1].Length == 260,
+        $"A {(descending ? "descending" : "ascending")} scan with samples lost around 0°/360° must close one scan per revolution, got [{string.Join(", ", scans.Select(scan => scan.Length))}].");
+    Require(scans[0].All(point => Math.Abs(Math.Sqrt(point.X * point.X + point.Y * point.Y) - 1) < 0.001f) &&
+        scans[1].All(point => Math.Abs(Math.Sqrt(point.X * point.X + point.Y * point.Y) - 2) < 0.001f),
+        $"A {(descending ? "descending" : "ascending")} scan must not merge readings from the next revolution.");
+}
+
+CheckRevolutionBoundary(descending: false);
+CheckRevolutionBoundary(descending: true);
 
 var beamDirectory = Path.Combine(Path.GetTempPath(), $"lidar-beam-check-{Guid.NewGuid():N}");
 Directory.CreateDirectory(beamDirectory);
@@ -1189,7 +1220,7 @@ try
 
     var beamSettings = new BeamSettingsStorage(beamDirectory);
     Require(beamSettings.Load() is null, "Missing beam settings must fall back to the default.");
-    foreach (var beamCount in new[] { 90, 180, 360 })
+    foreach (var beamCount in new[] { 180, 360 })
     {
         var settings = new BeamSettings(beamCount);
         beamSettings.Save(settings);
