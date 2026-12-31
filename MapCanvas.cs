@@ -190,10 +190,10 @@ internal sealed class MapCanvas : Control
         DrawBaseLayer(graphics, size, center, scale);
 
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        DrawPlannedPath(graphics, center, scale);
         DrawScan(graphics, center, scale);
         DrawWallPoints(graphics, center, scale);
         DrawTemporaryPoints(graphics, center, scale);
+        DrawPlannedPath(graphics, center, scale);
         DrawLegend(graphics, size.Width);
         DrawRobot(graphics, center, scale, size);
     }
